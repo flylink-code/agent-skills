@@ -2,21 +2,21 @@
 name: code-map
 description: >-
   Bootstrap and maintain a deterministic code map for any repository: tree-sitter/TypeScript
-  symbol index rendered as Markdown pages, an import-level reference graph with hub ranking,
-  and a CLI for --find / --outline / --map / --check. Use when the user asks to 生成代码地图,
+  symbol index rendered as Markdown pages, an import/include reference graph with hub ranking,
+  and a CLI for --find / --outline / --refs / --map [--focus] / --check. Use when the user asks to 生成代码地图,
   更新代码地图, 接入代码地图, 符号索引, repo map, code map, symbol index, "给新项目做代码地图",
   多工程代码地图, 一个目录多个工程, workspace code map, monorepo code map,
   or when an agent needs symbol-level navigation and the repository has no LSP, embeddings or
   network access.
 metadata:
-  version: "0.1.0"
+  version: "0.2.0"
 ---
 
 # 代码地图（code map）接入与维护
 
 给一个仓库建立**确定性、可 diff、零网络**的代码地图：符号索引 + 导入级引用图 + 枢纽排序，输出为 Markdown 页面和一个查询 CLI。目标不是替代 LSP，而是让 Agent 用 1~3 次工具调用拿到 `路径:行号`，避免全仓盲扫。
 
-**明确边界**：只有导入级引用证据（`use` / `import`），没有调用图、类型推断、宏展开；不能据此断言"没人依赖它"。
+**明确边界**：只有导入 / `#include` 级引用证据（没有调用图、类型推断、宏展开、动态导入）；不能据此断言「没人依赖它」。
 
 ## 工作流程
 
@@ -40,7 +40,7 @@ Task Progress:
 | 只有一个仓在子目录 | `["clash-verge-rev", "doc"]` | 生成物放在工作区 `doc/`，不污染仓库 |
 | 非 git 目录 | 同上，但该目录没有 `.git` | 会遍历文件系统（受 `excludeSegments` 限制） |
 
-同时确认语言：生成器支持 Rust、TS/TSX/MTS/CTS、JS/JSX/MJS/CJS、Python、Shell/PowerShell/BAT，以及 C#、Go、Java、C、C++ 的 tree-sitter 声明索引。新语言只提供声明定位，暂不提取其导入引用边；XAML、预处理和宏展开不覆盖。语法版本不匹配时记录诊断，不得假装完整。
+同时确认语言：支持 Rust、TS/TSX/MTS/CTS、JS/JSX/MJS/CJS（含 `tsconfig.json` 路径别名与 `export *`）、Python、Go、Java 的声明与导入边；C/C++ 支持宏/`typedef`/头文件函数原型与本地 `#include "..."` 文件级边；C#、Shell/PowerShell/BAT 提供声明定位（无导入边）。XAML、条件编译和宏展开不覆盖；语法诊断时如实记录。
 
 ### Step 2: 安装生成器
 
@@ -56,7 +56,7 @@ node <skill>/scripts/install.mjs --all-agents         # 更新各 Agent 的 skil
 
 一个目录下有多个工程时，给每个工程各装一份（`--project` 逐个，或用 `--workspace <工作区>` 一次装完），**不要**把多个工程塞进同一份 `roots`，见「多工程工作区」一节。
 
-依赖三个包：`typescript`、`web-tree-sitter`、`tree-sitter-wasms`。解析顺序：脚本所在目录 → 项目根 → `CODEMAP_REQUIRE_FROM`（目录或 `package.json`）→ `CODEMAP_SIBLINGS`（逗号分隔的额外目录，用来复用本机已有安装）。新项目建议自足：
+依赖三个包：`typescript`、`web-tree-sitter`、`tree-sitter-wasms`（延迟加载，`--help` 无需依赖，缺包退出码 2）。解析顺序：脚本目录 → 项目根 → 上级目录 → `CODEMAP_REQUIRE_FROM` → `CODEMAP_SIBLINGS` → `~/.codemap-deps`。新项目建议自足：
 
 ```powershell
 pnpm add -D typescript web-tree-sitter tree-sitter-wasms
@@ -169,7 +169,7 @@ selftest 与生成器用同一套依赖解析，缺包时以退出码 2 提示�
 - 任何文件增删改后：`node doc/codemap.mjs` → `node doc/codemap.mjs --check`。
 - 多工程工作区：只重跑你改的那个工程；提交前跑 `node doc/codemap-workspace.mjs check`，它会汇总所有工程。
 - 只改一个模块且缓存已热：`--module <名字>`；跨模块或改配置时必须无参数全量。
-- 机器可读输出：`--find` / `--outline` 加 `--json`；`--map --tokens N` 控制概览预算（默认约 40 条枢纽）。
+- 机器可读输出：`--find` / `--outline` / `--refs` 加 `--json`；`--refs <名字|文件>` 查导入/包含者；`--map --focus <文件> --tokens N` 按 Personalized PageRank 聚焦当前任务相关文件。
 - 缓存可随时删；删除后会全量重解析，结果不变。
 - 生成物随代码提交，评审时当作 diff 看；**不要手改**。
 - 升级生成器后先删缓存再生成（缓存带脚本指纹，通常会自动失效）。

@@ -110,3 +110,53 @@ test('verify and uninstall reject ambiguous boundaries before removing any files
   run('uninstall', [], 1);
   assert.ok(fs.existsSync(at('agent/.manifest.json')) && fs.existsSync(at('agent/index.md')));
 });
+
+test('--claude-bridge creates, preserves custom CLAUDE.md, and cleans up untouched bridge', (t) => {
+  const { run, at } = project(t);
+  run('init', ['--claude-bridge', '--dry-run']);
+  assert.ok(!fs.existsSync(at('CLAUDE.md')));
+  run('init', ['--claude-bridge']);
+  assert.equal(fs.readFileSync(at('CLAUDE.md'), 'utf8'), '@AGENTS.md\n');
+  run('verify');
+  run('uninstall');
+  assert.ok(!fs.existsSync(at('CLAUDE.md')));
+
+  fs.writeFileSync(at('CLAUDE.md'), 'custom rules\n');
+  run('init', ['--claude-bridge']);
+  assert.equal(fs.readFileSync(at('CLAUDE.md'), 'utf8'), 'custom rules\n');
+  run('init', ['--claude-bridge', '--force']);
+  assert.equal(fs.readFileSync(at('CLAUDE.md'), 'utf8'), '@AGENTS.md\n');
+  assert.equal(fs.readFileSync(at('CLAUDE.md.bak'), 'utf8'), 'custom rules\n');
+});
+
+test('verify handles CRLF frontmatter, checks extended rule budgets, dead links, and valid_until expiry', (t) => {
+  const { run, at } = project(t);
+  run('init');
+  // CRLF frontmatter should not trigger missing status warning
+  const reqPath = at('agent/context/requirements.md');
+  const reqCrlf = fs.readFileSync(reqPath, 'utf8').replace(/\r?\n/g, '\r\n');
+  fs.writeFileSync(reqPath, reqCrlf);
+  const cleanOut = run('verify');
+  assert.ok(!cleanOut.includes('缺 status frontmatter'), cleanOut);
+
+  // Missing concrete fact-source path & expired valid_until trigger warnings
+  fs.writeFileSync(
+    reqPath,
+    '---\r\nstatus: active\r\nupdated: 2025-01-01\r\nvalid_until: 2025-01-02\r\n---\r\n\r\n## 事实源\r\n- `docs/missing-spec.md`\r\n',
+  );
+  const warnOut = run('verify');
+  assert.ok(warnOut.includes('事实源路径不存在：docs/missing-spec.md'), warnOut);
+  assert.ok(warnOut.includes('已过 valid_until（2025-01-02）'), warnOut);
+
+  // Extended rule exceeding 200 lines fails verify
+  run('extend', ['--title', 'Long rule', '--slug', 'long-rule']);
+  fs.writeFileSync(at('agent/rules/80-long-rule.md'), Array(205).fill('line').join('\n') + '\n');
+  const overBudget = run('verify', [], 1);
+  assert.ok(overBudget.includes('agent/rules/80-long-rule.md') && overBudget.includes('> 200'), overBudget);
+
+  // Dead link in agent/index.md fails verify
+  fs.writeFileSync(at('agent/rules/80-long-rule.md'), '# ok\n');
+  fs.appendFileSync(at('agent/index.md'), '\n| dead | `agent/rules/99-missing.md` |\n');
+  const deadOut = run('verify', [], 1);
+  assert.ok(deadOut.includes('存在断链：agent/rules/99-missing.md'), deadOut);
+});

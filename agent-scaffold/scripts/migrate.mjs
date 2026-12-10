@@ -27,7 +27,11 @@ const info = (m) => console.log(`  · ${m}`);
 const warn = (m) => console.log(`  ! ${m}`);
 const bad = (m) => console.log(`  ✘ ${m}`);
 const head = (m) => console.log(`\n${m}`);
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+};
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex').slice(0, 12);
 
 function git(root, args) {
@@ -353,10 +357,8 @@ function apply(root, opts) {
       ok(`建目录 ${a.path}`);
     }
     if (!opts.dryRun) {
-      const keep = path.join(root, 'docs', '.gitkeep');
       if (mk.some((a) => a.path === 'docs/adr') && !fs.existsSync(path.join(root, 'docs/adr/.gitkeep'))) fs.writeFileSync(path.join(root, 'docs/adr/.gitkeep'), '');
       if (mk.some((a) => a.path === 'docs/legacy') && !fs.existsSync(path.join(root, 'docs/legacy/.gitkeep'))) fs.writeFileSync(path.join(root, 'docs/legacy/.gitkeep'), '');
-      void keep;
       run(['add', '-A', 'docs/adr', 'docs/legacy']);
       try {
         run(['commit', '-m', 'chore(agent-kit): 新增 docs/adr 与 docs/legacy']);

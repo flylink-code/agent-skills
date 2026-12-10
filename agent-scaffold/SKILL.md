@@ -10,7 +10,7 @@ description: >-
   旧工程接入 agent, 整理工程文档给 agent 用, 生成 AGENTS.md, 设计 agent 目录结构,
   避免 agent 重复做已完成的工作, 多工程隔离, 或者要把新规则加进现有体系.
 metadata:
-  version: "0.1.0"
+  version: "0.2.0"
 ---
 
 # Agent 文件体系：全流程知识与接入
@@ -128,9 +128,11 @@ node <skill>/scripts/scaffold.mjs adopt <目录> --dry-run
 ### Step 4 · 执行
 
 ```powershell
-node <skill>/scripts/scaffold.mjs init  <目录> --name "工程名"
-node <skill>/scripts/scaffold.mjs adopt <目录>
+node <skill>/scripts/scaffold.mjs init  <目录> --name "工程名" [--claude-bridge]
+node <skill>/scripts/scaffold.mjs adopt <目录> [--claude-bridge]
 ```
+
+加 `--claude-bridge` 会生成极简 `CLAUDE.md`（`@AGENTS.md`），兼容 Claude Code 共用同一真相源；已有自定义 `CLAUDE.md` 默认跳过。
 
 `adopt` 铁律：
 
@@ -160,8 +162,8 @@ node <skill>/scripts/scaffold.mjs verify    <目录>
 node <skill>/scripts/scaffold.mjs uninstall <目录> --dry-run
 ```
 
-`verify` 检查 marker 的数量与顺序、内置分片的行数预算、事实卡「事实源」段的反引号路径格式、归档与调研索引。
-缺必需文件或 marker 异常时退出码为 1。手改造成的哈希差异、事实卡缺 `status` 和可选代码地图缺失会列为警告。指针指向的内容仍需人工核对。
+`verify` 检查 marker 的数量与顺序、全部规则/手册（含 `extend` 新增）的行数预算、`agent/index.md` 路由断链、事实卡「事实源」路径格式与存在性、归档与调研索引，以及 `valid_until` 过期条目。
+缺必需文件、marker 异常或路由断链时退出码为 1；手改漂移、缺失事实源路径、缺 `status`、`valid_until` 过期和可选代码地图缺失列为警告。指针指向的内容仍需人工核对。
 `uninstall` 只删 manifest 记录且 hash 未变的文件，只剥 marker 区块；手工改过的保留并报告。
 工程验收另做一次：让干净会话从根入口领取一个有已知判据的小任务，找到并运行对应最小验证。记录命令、结果、未覆盖项。缺设备时标「待上板」。验收失败就改误导它的入口或命令，再试同一任务。
 

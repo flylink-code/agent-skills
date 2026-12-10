@@ -4,8 +4,8 @@
 
 | 技能 | 作用 |
 | --- | --- |
-| [`code-map`](code-map/) | 给任意仓库建立确定性代码地图：符号索引 + 导入级引用图 + 枢纽排序，配 `--find` / `--outline` / `--map` / `--check` CLI；一个目录多个工程时每个工程各生成一份，根目录只留一张登记表（`codemap-workspace.mjs`） |
-| [`agent-scaffold`](agent-scaffold/) | 给工程/工作区搭路由式 Agent 文件体系：短入口记录构建、最小验证和工程边界，`agent/` 索引按需路由规则与五阶段手册，交接卡记录版本、验证结果与恢复步骤，支持调研归档和多工程隔离；新工程 `init`、旧工程 `migrate audit→plan→apply` 后 `adopt`（只注入 marker 区块，既有文档零改动）、`extend` 把用户新规则固化成文件、`verify`、`uninstall` |
+| [`code-map`](code-map/) | 给任意仓库建立确定性代码地图：符号索引 + AST 导入/`#include` 引用图 + 枢纽/PageRank 聚焦排序，配 `--find` / `--outline` / `--refs` / `--map [--focus]` / `--check` CLI；一个目录多个工程时每个工程各生成一份，根目录只留一张登记表（`codemap-workspace.mjs`） |
+| [`agent-scaffold`](agent-scaffold/) | 给工程/工作区搭路由式 Agent 文件体系：短入口记录构建、最小验证和工程边界，`agent/` 索引按需路由规则与五阶段手册，交接卡记录版本、验证结果与恢复步骤，支持调研归档、多工程隔离与 `--claude-bridge`；新工程 `init`、旧工程 `migrate audit→plan→apply` 后 `adopt`（只注入 marker 区块，既有文档零改动）、`extend` 固化新规则、`verify`（预算/断链/过期熵控）、`uninstall` |
 | [`skill-author`](skill-author/) | 按本仓库约定生成与校验新技能目录：目录名对齐 frontmatter `name`、自包含检查、README 技能表登记、独立版本与 CHANGELOG 校验 |
 
 ## 安装

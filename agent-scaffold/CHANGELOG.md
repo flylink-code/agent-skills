@@ -1,5 +1,13 @@
 # 更新记录
 
+## [0.2.0] - 未发布
+
+- 文档规则接入 `humanizer-zh` 中文正文定稿流程（`templates/rules/30-docs.md`）。
+- `scaffold.mjs init/adopt` 新增 `--claude-bridge`：可选生成极简 `CLAUDE.md`（`@AGENTS.md`），兼容 Claude Code 与 `AGENTS.md` 共用同一真相源。
+- `scaffold.mjs verify` 增强熵控检查：支持全部规则/手册（含 `extend` 新增）的行数预算、`agent/index.md` 路由断链检测、事实卡「事实源」路径存在性核对，以及 `valid_until` 过期提醒。
+- 修复 `adopt` 注入 marker 时首行紧贴前文的问题（在 marker 内补空行，仍保持区块外零字节改动）；修复 Windows CRLF 下 `status` frontmatter 校验误报；清理脚本死代码并统一 `migrate.mjs` 使用本地日期。
+- 修正 `templates/index.md` 中代码地图的「导入关系」边界描述，精简 `templates/AGENTS.workspace.template.md`。
+
 ## [0.1.0] - 未发布
 
 - 当前基线：首次纳入版本管理，内容对应提交 `eb28194`；此前无版本记录。

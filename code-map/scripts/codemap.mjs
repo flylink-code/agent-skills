@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -13,9 +14,16 @@ const normalize = text => text.replace(/\r\n/g, '\n');
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const rel = file => file.split('\\').join('/');
 
-// Dependencies are resolved from the workspace first, then from CODEMAP_REQUIRE_FROM,
-// then from the directories listed in CODEMAP_SIBLINGS (extra installs that share
-// this machine). Nothing is installed here.
+class MissingDependencyError extends Error {
+  constructor(specifier) {
+    super(`Cannot resolve "${specifier}". Install typescript, web-tree-sitter and tree-sitter-wasms in the workspace, or point CODEMAP_REQUIRE_FROM at a directory whose node_modules provides them.`);
+    this.exitCode = 2;
+  }
+}
+
+// Dependencies are resolved lazily so --help works without parser packages.
+// Order: script dir -> project root -> parent -> CODEMAP_REQUIRE_FROM ->
+// CODEMAP_SIBLINGS -> ~/.codemap-deps -> legacy sibling installs.
 const requireScopes = [];
 const addScope = candidate => {
   if (!candidate) return;
@@ -34,6 +42,7 @@ if (process.env.CODEMAP_REQUIRE_FROM) addScope(path.resolve(process.env.CODEMAP_
 for (const sibling of (process.env.CODEMAP_SIBLINGS || '').split(',').map(s => s.trim()).filter(Boolean)) {
   addScope(path.resolve(sibling));
 }
+addScope(path.join(os.homedir(), '.codemap-deps'));
 // Legacy fallback: two sibling installs that existed on the machine this skill
 // grew up on. Harmless elsewhere (missing paths are skipped) and kept so those
 // projects keep resolving; new setups should use CODEMAP_SIBLINGS.
@@ -51,18 +60,30 @@ const resolvePackage = specifier => {
       /* Not visible from this scope. */
     }
   }
-  throw new Error(`Cannot resolve "${specifier}". Install typescript, web-tree-sitter and tree-sitter-wasms in the workspace, or point CODEMAP_REQUIRE_FROM at a directory whose node_modules provides them.`);
+  throw new MissingDependencyError(specifier);
 };
 
-const ts = requireScopes.map(scope => {
-  try {
-    return scope('typescript');
-  } catch {
-    return null;
+let tsCache = null;
+function loadTypeScript() {
+  if (tsCache) return tsCache;
+  for (const scope of requireScopes) {
+    try {
+      tsCache = scope('typescript');
+      return tsCache;
+    } catch {
+      /* Not visible from this scope. */
+    }
   }
-}).find(Boolean);
-if (!ts) throw new Error('Cannot load typescript. See CODEMAP_REQUIRE_FROM in doc/CODE_MAP.md.');
-const { Parser, Language } = await import(pathToFileURL(resolvePackage('web-tree-sitter')).href);
+  throw new MissingDependencyError('typescript');
+}
+
+let treeSitterCache = null;
+async function loadTreeSitter() {
+  if (!treeSitterCache) {
+    treeSitterCache = await import(pathToFileURL(resolvePackage('web-tree-sitter')).href);
+  }
+  return treeSitterCache;
+}
 
 const grammars = new Map();
 const rustKinds = new Set([
@@ -75,24 +96,53 @@ const treeLanguages = {
   '.c': 'c', '.h': 'cpp', '.cc': 'cpp', '.cpp': 'cpp', '.cxx': 'cpp', '.hpp': 'cpp', '.hh': 'cpp', '.hxx': 'cpp'
 };
 const treeKinds = new Set([
-  'namespace_declaration', 'file_scoped_namespace_declaration', 'class_declaration',
-  'struct_declaration', 'interface_declaration', 'record_declaration', 'enum_declaration',
-  'enum_member_declaration', 'method_declaration', 'constructor_declaration', 'property_declaration',
-  'event_declaration', 'delegate_declaration', 'field_declaration', 'function_declaration',
-  'function_definition', 'method_definition', 'type_spec', 'type_definition', 'union_specifier',
-  'struct_specifier', 'enum_specifier', 'class_specifier', 'interface_type', 'const_spec',
-  'var_spec', 'enum_constant', 'variable_declarator'
+  'namespace_declaration', 'file_scoped_namespace_declaration', 'namespace_definition',
+  'class_declaration', 'struct_declaration', 'interface_declaration', 'record_declaration',
+  'enum_declaration', 'enum_member_declaration', 'method_declaration', 'constructor_declaration',
+  'property_declaration', 'event_declaration', 'delegate_declaration', 'field_declaration',
+  'function_declaration', 'function_definition', 'method_definition', 'type_spec',
+  'type_definition', 'alias_declaration', 'union_specifier', 'struct_specifier',
+  'enum_specifier', 'class_specifier', 'interface_type', 'const_spec', 'var_spec',
+  'enum_constant', 'variable_declarator', 'preproc_def', 'preproc_function_def'
+]);
+const DECLARATOR_KINDS = new Set([
+  'function_definition', 'function_declaration', 'method_definition',
+  'type_definition', 'field_declaration', 'declaration'
+]);
+const LEAF_DECLARATOR_TYPES = new Set([
+  'identifier', 'type_identifier', 'field_identifier', 'qualified_identifier', 'destructor_name'
 ]);
 const REFERENCE_KINDS = new Set([
   'function_item', 'struct_item', 'union_item', 'enum_item', 'trait_item', 'type_item',
   'const_item', 'static_item', 'macro_definition', 'mod_item',
   'FunctionDeclaration', 'ClassDeclaration', 'InterfaceDeclaration', 'TypeAliasDeclaration',
-  'EnumDeclaration', 'VariableDeclaration', 'ModuleDeclaration'
+  'EnumDeclaration', 'VariableDeclaration', 'ModuleDeclaration',
+  'function_definition', 'class_definition',
+  'class_declaration', 'interface_declaration', 'enum_declaration', 'record_declaration',
+  'function_declaration', 'type_spec', 'declaration',
+  'struct_specifier', 'class_specifier', 'enum_specifier', 'type_definition', 'alias_declaration',
+  'preproc_def', 'preproc_function_def'
 ]);
 const MODULE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs', '.jsx'];
+const C_EXTENSIONS = new Set(['.c', '.h', '.cc', '.cpp', '.cxx', '.hpp', '.hh', '.hxx']);
+
+function unwrapDeclarator(node) {
+  let cur = node;
+  let hasFunc = false;
+  let guard = 0;
+  while (cur && guard++ < 16) {
+    if (cur.type === 'function_declarator') hasFunc = true;
+    if (LEAF_DECLARATOR_TYPES.has(cur.type)) return { node: cur, hasFunc };
+    const next = cur.childForFieldName('declarator') ?? (cur.type === 'parenthesized_declarator' ? cur.namedChildren[0] : null);
+    if (!next || next === cur) break;
+    cur = next;
+  }
+  return { node: null, hasFunc };
+}
 
 async function parserFor(language) {
   if (!grammars.has(language)) {
+    const { Parser, Language } = await loadTreeSitter();
     await Parser.init();
     const parser = new Parser();
     parser.setLanguage(await Language.load(resolvePackage(`tree-sitter-wasms/out/tree-sitter-${language}.wasm`)));
@@ -104,9 +154,11 @@ async function parserFor(language) {
 export async function extract(file, text) {
   const symbols = [];
   const diagnostics = [];
+  const astImports = [];
   const add = (name, kind, line, scope = '') => symbols.push({ name, kind, line, scope });
 
   if (/\.(?:[cm]?[jt]sx?)$/.test(file)) {
+    const ts = loadTypeScript();
     const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
     const kinds = new Set([
       ts.SyntaxKind.FunctionDeclaration, ts.SyntaxKind.ClassDeclaration,
@@ -120,55 +172,127 @@ export async function extract(file, text) {
     ]);
     const walk = (node, scope = '') => {
       let next = scope;
+      const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+      if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+        const specifier = node.moduleSpecifier.text;
+        const names = [];
+        const clause = node.importClause;
+        if (clause) {
+          if (clause.name) names.push(clause.name.text);
+          if (clause.namedBindings) {
+            if (ts.isNamedImports(clause.namedBindings)) {
+              for (const el of clause.namedBindings.elements) names.push((el.propertyName ?? el.name).text);
+            } else if (ts.isNamespaceImport(clause.namedBindings)) {
+              names.push('*');
+            }
+          }
+        } else {
+          names.push('*');
+        }
+        if (names.length) astImports.push({ names: [...new Set(names)], specifier, line });
+      } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+        const specifier = node.moduleSpecifier.text;
+        const names = [];
+        if (node.exportClause && ts.isNamedExports(node.exportClause)) {
+          for (const el of node.exportClause.elements) names.push((el.propertyName ?? el.name).text);
+        } else {
+          names.push('*');
+        }
+        if (names.length) astImports.push({ names: [...new Set(names)], specifier, line });
+      }
       const namedExpression = ts.isFunctionExpression(node) || ts.isClassExpression(node);
       const callableProperty = ts.isPropertyAssignment(node) && (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer));
       if ((kinds.has(node.kind) || namedExpression || callableProperty) && node.name) {
         const name = node.name.getText(source);
-        add(name, ts.SyntaxKind[node.kind], source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1, scope);
+        add(name, ts.SyntaxKind[node.kind], line, scope);
         next = scope ? `${scope}.${name}` : name;
       } else if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && !node.name) {
-        add('default', ts.SyntaxKind[node.kind], source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1, scope);
+        add('default', ts.SyntaxKind[node.kind], line, scope);
         next = 'default';
       } else if (ts.isConstructorDeclaration(node)) {
-        add('constructor', 'Constructor', source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1, scope);
+        add('constructor', 'Constructor', line, scope);
       } else if (ts.isExportAssignment(node)) {
-        add('default', 'ExportAssignment', source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1, scope);
+        add('default', 'ExportAssignment', line, scope);
       } else if (ts.isExportSpecifier(node)) {
-        add(node.name.text, 'ExportSpecifier', source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1, scope);
+        add(node.name.text, 'ExportSpecifier', line, scope);
       }
       ts.forEachChild(node, child => walk(child, next));
     };
     walk(source);
     diagnostics.push(...source.parseDiagnostics.map(d => `line ${source.getLineAndCharacterOfPosition(d.start ?? 0).line + 1}: ${ts.flattenDiagnosticMessageText(d.messageText, ' ')}`));
   } else if (/\.(rs|py)$/.test(file) || treeLanguages[path.extname(file).toLowerCase()]) {
-    const language = file.endsWith('.rs') ? 'rust' : file.endsWith('.py') ? 'python' : treeLanguages[path.extname(file).toLowerCase()];
+    const ext = path.extname(file).toLowerCase();
+    const language = file.endsWith('.rs') ? 'rust' : file.endsWith('.py') ? 'python' : treeLanguages[ext];
     // This grammar snapshot mistakes Rust inner attributes for shebangs. Treat
     // them as outer attributes for declaration extraction, preserving offsets.
     const input = language === 'rust' ? text.replace(/^(\s*)#!(?=\[)/gm, '$1# ') : text;
     const tree = (await parserFor(language)).parse(input);
-    const walk = (node, scope = '') => {
+    const walk = (node, scope = '', inFunctionBody = false) => {
       let next = scope;
-      let name = node.childForFieldName('name');
-      if (!name && ['function_definition', 'function_declaration', 'method_definition'].includes(node.type)) {
-        let declarator = node.childForFieldName('declarator');
-        while (declarator && !['identifier', 'field_identifier', 'qualified_identifier'].includes(declarator.type)) declarator = declarator.childForFieldName('declarator');
-        name = declarator;
-      }
-      if ((language === 'rust' && rustKinds.has(node.type)) || (language === 'python' && ['function_definition', 'class_definition'].includes(node.type)) || (treeLanguages[path.extname(file).toLowerCase()] && treeKinds.has(node.type))) {
-        if (name) {
-          add(name.text, node.type, node.startPosition.row + 1, scope);
-          next = scope ? `${scope}::${name.text}` : name.text;
+      const line = node.startPosition.row + 1;
+      // Language-specific AST import / include extraction
+      if ((language === 'c' || language === 'cpp') && node.type === 'preproc_include') {
+        const incPath = node.childForFieldName('path');
+        if (incPath?.type === 'string_literal') {
+          const spec = incPath.text.replace(/^"|"$/g, '').trim();
+          if (spec) astImports.push({ kind: 'include', specifier: spec, line });
         }
+      } else if (language === 'python' && node.type === 'import_from_statement') {
+        const modNode = node.childForFieldName('module_name');
+        const moduleName = modNode?.text?.trim() || '';
+        const names = [];
+        for (const child of node.namedChildren) {
+          if (child === modNode) continue;
+          if (child.type === 'aliased_import') {
+            const orig = child.childForFieldName('name')?.text?.trim();
+            if (orig) names.push(orig);
+          } else if (child.type === 'dotted_name') {
+            names.push(child.text.trim());
+          } else if (child.type === 'wildcard_import') {
+            names.push('*');
+          }
+        }
+        if (moduleName && names.length) astImports.push({ kind: 'python', module: moduleName, names: [...new Set(names)], line });
+      } else if (language === 'python' && node.type === 'import_statement') {
+        for (const child of node.namedChildren) {
+          const mod = child.type === 'aliased_import' ? child.childForFieldName('name')?.text?.trim() : child.type === 'dotted_name' ? child.text.trim() : '';
+          if (mod) astImports.push({ kind: 'python', module: mod, names: ['*'], line });
+        }
+      } else if (language === 'go' && node.type === 'import_spec') {
+        const raw = node.childForFieldName('path')?.text?.replace(/^["`]|["`]$/g, '').trim();
+        if (raw) astImports.push({ kind: 'go', specifier: raw, line });
+      } else if (language === 'java' && node.type === 'import_declaration') {
+        const target = node.namedChildren.find(ch => ch.type === 'scoped_identifier' || ch.type === 'identifier');
+        if (target) astImports.push({ kind: 'java', specifier: target.text.trim(), line });
+      }
+
+      let name = node.childForFieldName('name');
+      let isFuncProto = false;
+      if (!name && DECLARATOR_KINDS.has(node.type)) {
+        const unwrapped = unwrapDeclarator(node.childForFieldName('declarator'));
+        name = unwrapped.node;
+        isFuncProto = unwrapped.hasFunc;
+      }
+      const isTreeLang = Boolean(treeLanguages[ext]);
+      const allowDeclaration = node.type === 'declaration' && isTreeLang && isFuncProto && !inFunctionBody;
+      const shouldAdd =
+        (language === 'rust' && rustKinds.has(node.type)) ||
+        (language === 'python' && ['function_definition', 'class_definition'].includes(node.type)) ||
+        (isTreeLang && (treeKinds.has(node.type) || allowDeclaration));
+      if (shouldAdd && name) {
+        add(name.text, node.type, line, scope);
+        next = scope ? `${scope}::${name.text}` : name.text;
       }
       if (node.type === 'impl_item') {
         next = [node.childForFieldName('trait')?.text, node.childForFieldName('type')?.text].filter(Boolean).join(' for ');
-        add(next, 'impl', node.startPosition.row + 1, scope);
+        add(next, 'impl', line, scope);
       }
       if (node.type === 'macro_invocation') {
-        add(node.childForFieldName('macro')?.text ?? 'macro', 'macro invocation (unexpanded)', node.startPosition.row + 1, scope);
+        add(node.childForFieldName('macro')?.text ?? 'macro', 'macro invocation (unexpanded)', line, scope);
       }
-      if (node.type === 'ERROR' || node.isMissing) diagnostics.push(`line ${node.startPosition.row + 1}: ${node.type}`);
-      for (const child of node.namedChildren) walk(child, next);
+      if (node.type === 'ERROR' || node.isMissing) diagnostics.push(`line ${line}: ${node.type}`);
+      const nextInBody = inFunctionBody || node.type === 'compound_statement';
+      for (const child of node.namedChildren) walk(child, next, nextInBody);
     };
     walk(tree.rootNode);
     tree.delete();
@@ -190,7 +314,8 @@ export async function extract(file, text) {
       }
     }
   }
-  return { symbols, diagnostics, imports: extractImports(file, text) };
+  const imports = file.endsWith('.rs') ? extractImports(file, text) : astImports;
+  return { symbols, diagnostics, imports };
 }
 
 const RUST_USE_BLOCK = /(?:^|\n)[ \t]*(?:pub(?:\([^)]*\))?\s+)?use\s+([^;]+);/g;
@@ -216,7 +341,8 @@ export function extractImports(file, text) {
     }
   } else if (file.endsWith('.rs')) {
     for (const match of text.matchAll(RUST_USE_BLOCK)) {
-      for (const leaf of parseRustUse(match[1])) imports.push({ names: [leaf.name], prefix: leaf.prefix });
+      const line = text.slice(0, match.index).split('\n').length + (match[0].startsWith('\n') ? 1 : 0);
+      for (const leaf of parseRustUse(match[1])) imports.push({ names: [leaf.name], prefix: leaf.prefix, line });
     }
   }
   return imports;
@@ -417,13 +543,122 @@ async function collectRecords(root, config, { check, selected, version }) {
   return { files, records, parsed, cachePath, version };
 }
 
-export function buildReferenceGraph(files, records) {
+function readTsPathAliases(root, config = {}) {
+  const candidates = config.tsconfig ? [config.tsconfig] : ['tsconfig.json', 'jsconfig.json'];
+  for (const relFile of candidates) {
+    const abs = path.resolve(root, relFile);
+    if (!fs.existsSync(abs)) continue;
+    try {
+      const stripped = fs.readFileSync(abs, 'utf8')
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/(^|[^:\\])\/\/[^\r\n]*/g, '$1')
+        .replace(/,\s*([}\]])/g, '$1');
+      const parsed = JSON.parse(stripped);
+      const opts = parsed?.compilerOptions ?? {};
+      const paths = opts.paths && typeof opts.paths === 'object' ? opts.paths : null;
+      if (!paths) continue;
+      const baseDir = path.posix.normalize(rel(path.relative(root, path.resolve(path.dirname(abs), opts.baseUrl || '.'))));
+      const basePrefix = baseDir === '.' || !baseDir ? '' : `${baseDir}/`;
+      const rules = [];
+      for (const [pattern, targets] of Object.entries(paths)) {
+        if (!Array.isArray(targets) || !targets.length) continue;
+        const star = pattern.indexOf('*');
+        rules.push({
+          prefix: star >= 0 ? pattern.slice(0, star) : pattern,
+          suffix: star >= 0 ? pattern.slice(star + 1) : '',
+          wildcard: star >= 0,
+          targets: targets.filter(t => typeof t === 'string').map(t => `${basePrefix}${rel(t).replace(/^\.\//, '')}`)
+        });
+      }
+      rules.sort((a, b) => b.prefix.length - a.prefix.length || compare(a.prefix, b.prefix));
+      return rules;
+    } catch {
+      /* Ignore unreadable or non-JSON tsconfig. */
+    }
+  }
+  return [];
+}
+
+function resolveModuleCandidates(base, fileSet) {
+  const clean = path.posix.normalize(base);
+  const candidates = [clean];
+  for (const extension of MODULE_EXTENSIONS) candidates.push(clean + extension);
+  for (const extension of MODULE_EXTENSIONS) candidates.push(`${clean}/index${extension}`);
+  return candidates.find(candidate => fileSet.has(candidate)) ?? '';
+}
+
+function resolveTsAliasImport(specifier, aliases, fileSet) {
+  for (const rule of aliases) {
+    if (rule.wildcard) {
+      if (!specifier.startsWith(rule.prefix) || !specifier.endsWith(rule.suffix)) continue;
+      if (specifier.length < rule.prefix.length + rule.suffix.length) continue;
+      const captured = specifier.slice(rule.prefix.length, specifier.length - rule.suffix.length);
+      for (const target of rule.targets) {
+        const hit = resolveModuleCandidates(target.replace('*', captured), fileSet);
+        if (hit) return hit;
+      }
+    } else if (specifier === rule.prefix) {
+      for (const target of rule.targets) {
+        const hit = resolveModuleCandidates(target, fileSet);
+        if (hit) return hit;
+      }
+    }
+  }
+  return '';
+}
+
+function resolveInclude(importer, specifier, fileSet, files, includeDirs = []) {
+  const clean = rel(specifier).replace(/^\.\//, '');
+  const dir = path.posix.dirname(importer);
+  const local = path.posix.normalize(dir === '.' ? clean : path.posix.join(dir, clean));
+  if (fileSet.has(local)) return { status: 'resolved', target: local };
+  for (const inc of includeDirs) {
+    const candidate = path.posix.normalize(path.posix.join(rel(inc), clean));
+    if (fileSet.has(candidate)) return { status: 'resolved', target: candidate };
+  }
+  const suffix = `/${clean}`;
+  const matches = files.filter(candidate => candidate === clean || candidate.endsWith(suffix));
+  if (matches.length === 1) return { status: 'resolved', target: matches[0] };
+  if (matches.length > 1) return { status: 'ambiguous', target: '' };
+  return { status: 'unresolved', target: '' };
+}
+
+function resolvePythonModule(importer, moduleSpec, fileSet, roots = []) {
+  const match = /^(\.+)(.*)$/.exec(moduleSpec);
+  if (match) {
+    let baseDir = path.posix.dirname(importer);
+    for (let i = 1; i < match[1].length; i++) baseDir = path.posix.dirname(baseDir);
+    const tail = match[2] ? match[2].split('.').join('/') : '';
+    const joined = baseDir === '.' ? tail : tail ? path.posix.join(baseDir, tail) : baseDir;
+    const candidates = tail ? [`${joined}.py`, `${joined}/__init__.py`] : [`${joined}/__init__.py`];
+    return candidates.find(candidate => fileSet.has(path.posix.normalize(candidate))) ?? '';
+  }
+  const relMod = moduleSpec.split('.').join('/');
+  const prefixes = ['', ...roots.map(r => `${rel(r).replace(/\/+$/, '')}/`)];
+  const hits = new Set();
+  for (const prefix of prefixes) {
+    for (const candidate of [`${prefix}${relMod}.py`, `${prefix}${relMod}/__init__.py`]) {
+      const normalized = path.posix.normalize(candidate);
+      if (fileSet.has(normalized)) hits.add(normalized);
+    }
+  }
+  return hits.size === 1 ? [...hits][0] : '';
+}
+
+export function buildReferenceGraph(files, records, options = {}) {
   const declarations = new Map();
   const rustDeclarations = new Map();
+  const goPackageDirs = new Map();
   for (const file of files) {
     const local = new Map();
     const crate = rustCrateOf(file);
     const modulePath = crate ? rustModulePath(file) : null;
+    if (file.endsWith('.go')) {
+      const dir = path.posix.dirname(file);
+      const list = goPackageDirs.get(dir) ?? [];
+      list.push(file);
+      goPackageDirs.set(dir, list);
+    }
     for (const symbol of records[file].symbols) {
       if (symbol.scope !== '' || !REFERENCE_KINDS.has(symbol.kind)) continue;
       if (!local.has(symbol.name)) local.set(symbol.name, symbol);
@@ -436,14 +671,41 @@ export function buildReferenceGraph(files, records) {
     }
     declarations.set(file, local);
   }
+  const aliases = options.tsAliases ?? (options.root ? readTsPathAliases(options.root, options.config) : []);
+  const includeDirs = options.config?.includeDirs ?? [];
+  const roots = options.config?.roots ?? [];
   const incoming = new Map();
+  const symbolRefs = new Map();
+  const fileEdges = new Map();
+  const fileIncoming = new Map();
   let resolved = 0;
   let unresolved = 0;
   let ambiguous = 0;
   const fileSet = new Set(files);
-  const bumpDeclaration = (file, line, name) => {
-    const key = `${file}\u0000${line}\u0000${name}`;
+  const recordFileEdge = (from, to, line, specifier) => {
+    if (!to || from === to) return;
+    let out = fileEdges.get(from);
+    if (!out) {
+      out = new Set();
+      fileEdges.set(from, out);
+    }
+    out.add(to);
+    let inc = fileIncoming.get(to);
+    if (!inc) {
+      inc = [];
+      fileIncoming.set(to, inc);
+    }
+    if (!inc.some(item => item.from === from && item.line === (line ?? 0) && item.specifier === specifier)) {
+      inc.push({ from, line: line ?? 0, specifier });
+    }
+  };
+  const bumpDeclaration = (from, toFile, toLine, name, importLine, specifier) => {
+    const key = `${toFile}\u0000${toLine}\u0000${name}`;
     incoming.set(key, (incoming.get(key) ?? 0) + 1);
+    const list = symbolRefs.get(key) ?? [];
+    list.push({ from, line: importLine ?? 0, specifier: specifier || name });
+    symbolRefs.set(key, list);
+    recordFileEdge(from, toFile, importLine, specifier || name);
     resolved++;
   };
   for (const file of files) {
@@ -455,21 +717,95 @@ export function buildReferenceGraph(files, records) {
           const pool = candidates.filter(site => site.path === anchor.join('::'));
           if (!pool.length) unresolved++;
           else if (pool.length > 1) ambiguous++;
-          else bumpDeclaration(pool[0].file, pool[0].line, name);
+          else bumpDeclaration(file, pool[0].file, pool[0].line, name, entry.line, [...entry.prefix, name].join('::'));
         }
-      } else if (entry.specifier.startsWith('.')) {
-        const target = resolveRelativeImport(file, entry.specifier, fileSet);
+      } else if (entry.kind === 'include') {
+        const hit = resolveInclude(file, entry.specifier, fileSet, files, includeDirs);
+        if (hit.status === 'resolved') {
+          recordFileEdge(file, hit.target, entry.line, entry.specifier);
+          resolved++;
+        } else if (hit.status === 'ambiguous') {
+          ambiguous++;
+        } else {
+          unresolved++;
+        }
+      } else if (entry.kind === 'python') {
+        const target = resolvePythonModule(file, entry.module, fileSet, roots);
+        if (!target) {
+          unresolved += entry.names.length;
+          continue;
+        }
         for (const name of entry.names) {
+          if (name === '*') {
+            recordFileEdge(file, target, entry.line, entry.module);
+            resolved++;
+            continue;
+          }
+          const declaration = declarations.get(target)?.get(name);
+          if (declaration) bumpDeclaration(file, target, declaration.line, name, entry.line, `${entry.module}.${name}`);
+          else {
+            const subTarget = resolvePythonModule(file, `${entry.module}.${name}`, fileSet, roots);
+            if (subTarget) {
+              recordFileEdge(file, subTarget, entry.line, `${entry.module}.${name}`);
+              resolved++;
+            } else {
+              unresolved++;
+            }
+          }
+        }
+      } else if (entry.kind === 'go') {
+        const spec = rel(entry.specifier).replace(/\/+$/, '');
+        const matchingDirs = [...goPackageDirs.keys()].filter(dir => dir === spec || dir.endsWith(`/${spec}`));
+        if (matchingDirs.length === 1) {
+          const target = goPackageDirs.get(matchingDirs[0]).slice().sort(compare)[0];
+          recordFileEdge(file, target, entry.line, entry.specifier);
+          resolved++;
+        } else if (matchingDirs.length > 1) {
+          ambiguous++;
+        } else {
+          unresolved++;
+        }
+      } else if (entry.kind === 'java') {
+        const parts = entry.specifier.split('.');
+        const name = parts[parts.length - 1];
+        const suffix = `${parts.join('/')}.java`;
+        const matches = files.filter(candidate => candidate === suffix || candidate.endsWith(`/${suffix}`));
+        if (matches.length === 1) {
+          const declaration = declarations.get(matches[0])?.get(name);
+          if (declaration) bumpDeclaration(file, matches[0], declaration.line, name, entry.line, entry.specifier);
+          else {
+            recordFileEdge(file, matches[0], entry.line, entry.specifier);
+            resolved++;
+          }
+        } else if (matches.length > 1) {
+          ambiguous++;
+        } else {
+          unresolved++;
+        }
+      } else if (typeof entry.specifier === 'string') {
+        const target = entry.specifier.startsWith('.')
+          ? resolveRelativeImport(file, entry.specifier, fileSet)
+          : resolveTsAliasImport(entry.specifier, aliases, fileSet);
+        for (const name of entry.names) {
+          if (name === '*') {
+            if (target) {
+              recordFileEdge(file, target, entry.line, entry.specifier);
+              resolved++;
+            } else {
+              unresolved++;
+            }
+            continue;
+          }
           const declaration = target ? declarations.get(target)?.get(name) : undefined;
-          if (declaration) bumpDeclaration(target, declaration.line, name);
+          if (declaration) bumpDeclaration(file, target, declaration.line, name, entry.line, entry.specifier);
           else unresolved++;
         }
       } else {
-        unresolved += entry.names.length;
+        unresolved += entry.names?.length ?? 1;
       }
     }
   }
-  return { declarations, incoming, stats: { resolved, unresolved, ambiguous } };
+  return { declarations, incoming, symbolRefs, fileEdges, fileIncoming, stats: { resolved, unresolved, ambiguous } };
 }
 
 // Rust 2018 paths: `crate`/`self`/`super` anchor a path to a module directory; a bare
@@ -513,10 +849,7 @@ function rustModulePath(file) {
 
 function resolveRelativeImport(importer, specifier, fileSet) {
   const base = path.posix.normalize(path.posix.join(path.posix.dirname(importer), specifier));
-  const candidates = [base];
-  for (const extension of MODULE_EXTENSIONS) candidates.push(base + extension);
-  for (const extension of MODULE_EXTENSIONS) candidates.push(`${base}/index${extension}`);
-  return candidates.find(candidate => fileSet.has(candidate)) ?? '';
+  return resolveModuleCandidates(base, fileSet);
 }
 
 const hubRows = graph => {
@@ -530,19 +863,125 @@ const hubRows = graph => {
   return rows.sort((a, b) => b.count - a.count || compare(a.name, b.name) || compare(a.file, b.file));
 };
 
+const fileHubRows = graph => {
+  const rows = [];
+  for (const [file, refs] of graph.fileIncoming ?? []) {
+    const uniqueImporters = new Set(refs.map(item => item.from));
+    if (uniqueImporters.size > 0) rows.push({ file, count: uniqueImporters.size });
+  }
+  return rows.sort((a, b) => b.count - a.count || compare(a.file, b.file));
+};
+
+export function findReferences(graph, files, query, limit = 50) {
+  const normalized = rel(query);
+  const sortedFiles = [...files].sort(compare);
+  const matchedFile = sortedFiles.find(candidate => candidate === normalized) ?? sortedFiles.find(candidate => candidate.endsWith(`/${normalized}`));
+  if (matchedFile) {
+    const refs = [...(graph.fileIncoming?.get(matchedFile) ?? [])]
+      .sort((a, b) => compare(a.from, b.from) || a.line - b.line)
+      .slice(0, limit);
+    return { targetType: 'file', target: matchedFile, refs };
+  }
+  const needle = query.toLowerCase();
+  const exact = [];
+  const ci = [];
+  for (const [file, local] of graph.declarations) {
+    for (const [name, symbol] of local) {
+      if (name !== query && name.toLowerCase() !== needle) continue;
+      const key = `${file}\u0000${symbol.line}\u0000${name}`;
+      const refs = [...(graph.symbolRefs?.get(key) ?? [])]
+        .sort((a, b) => compare(a.from, b.from) || a.line - b.line);
+      const entry = { file, line: symbol.line, name, kind: symbol.kind, refs };
+      (name === query ? exact : ci).push(entry);
+    }
+  }
+  const matches = (exact.length ? exact : ci)
+    .sort((a, b) => b.refs.length - a.refs.length || compare(a.file, b.file) || a.line - b.line);
+  let remaining = limit;
+  const declarations = matches.map(item => {
+    const sliced = item.refs.slice(0, remaining);
+    remaining -= sliced.length;
+    return { ...item, refs: sliced };
+  });
+  return { targetType: 'symbol', target: query, declarations };
+}
+
+export function computeFocusedRanks(files, graph, focusQueries) {
+  const sortedFiles = [...files].sort(compare);
+  const seeds = [];
+  for (const raw of focusQueries) {
+    const q = rel(raw.trim());
+    if (!q) continue;
+    const hit = sortedFiles.find(candidate => candidate === q) ?? sortedFiles.find(candidate => candidate.endsWith(`/${q}`));
+    if (!hit) throw new Error(`Unknown focus file: ${raw}`);
+    if (!seeds.includes(hit)) seeds.push(hit);
+  }
+  if (!seeds.length) throw new Error('--focus needs at least one indexed file');
+  const neighbors = new Map(sortedFiles.map(file => [file, new Map()]));
+  const addWeight = (a, b, w) => {
+    const row = neighbors.get(a);
+    if (!row || a === b) return;
+    row.set(b, (row.get(b) ?? 0) + w);
+  };
+  for (const [from, targets] of graph.fileEdges ?? []) {
+    for (const to of targets) {
+      addWeight(from, to, 1.0);
+      addWeight(to, from, 0.5);
+    }
+  }
+  const damping = 0.85;
+  const seedWeight = 1 / seeds.length;
+  const seedSet = new Set(seeds);
+  let scores = new Map(sortedFiles.map(file => [file, seedSet.has(file) ? seedWeight : 0]));
+  for (let iter = 0; iter < 20; iter++) {
+    const next = new Map(sortedFiles.map(file => [file, seedSet.has(file) ? (1 - damping) * seedWeight : 0]));
+    for (const file of sortedFiles) {
+      const rank = scores.get(file) ?? 0;
+      if (rank === 0) continue;
+      const edges = neighbors.get(file);
+      let totalWeight = 0;
+      for (const w of edges.values()) totalWeight += w;
+      if (totalWeight === 0) {
+        for (const seed of seeds) next.set(seed, next.get(seed) + damping * rank * seedWeight);
+      } else {
+        for (const [to, w] of edges) {
+          next.set(to, next.get(to) + damping * rank * (w / totalWeight));
+        }
+      }
+    }
+    scores = next;
+  }
+  return {
+    seeds,
+    ranked: sortedFiles
+      .map(file => ({ file, score: scores.get(file) ?? 0 }))
+      .filter(item => item.score > 0)
+      .sort((a, b) => (Math.abs(b.score - a.score) > 1e-12 ? b.score - a.score : compare(a.file, b.file)))
+  };
+}
+
 // Classify the inventory, rather than the observed edges: a TS hub in a mixed
 // project says nothing about the C++ files in the same module.
 function coverageNotes(files) {
   const declarationOnly = new Set();
+  let hasCpp = false;
   for (const file of files) {
-    const ext = path.extname(file);
-    if (ext === '.rs' || MODULE_EXTENSIONS.includes(ext)) continue;
-    const language = treeLanguages[ext.toLowerCase()];
-    declarationOnly.add(({ c: 'C/C++', cpp: 'C/C++', c_sharp: 'C#', go: 'Go', java: 'Java' })[language] ?? (ext === '.py' ? 'Python' : ext));
+    const ext = path.extname(file).toLowerCase();
+    if (C_EXTENSIONS.has(ext)) {
+      hasCpp = true;
+      continue;
+    }
+    if (ext === '.rs' || MODULE_EXTENSIONS.includes(ext) || ext === '.py' || ext === '.go' || ext === '.java') continue;
+    const language = treeLanguages[ext];
+    declarationOnly.add(({ c_sharp: 'C#' })[language] ?? ext);
   }
-  if (!declarationOnly.size) return [];
-  const notes = [`Declaration navigation only: ${[...declarationOnly].sort(compare).join(', ')}. Import-edge coverage is limited to Rust and TS/JS.`];
-  if (declarationOnly.has('C/C++')) notes.push('C/C++ sources and headers (including Qt C++): some header prototypes may be missed. #include, macros, calls and Qt signal/slot connections are outside the reference graph.');
+  const notes = [];
+  if (declarationOnly.size) {
+    notes.push(`Declaration navigation only: ${[...declarationOnly].sort(compare).join(', ')}.`);
+  }
+  if (hasCpp) {
+    notes.push('C/C++ sources and headers (including Qt C++): #include edges are file-level only; macros, conditional compilation, calls and Qt signal/slot connections are outside the reference graph.');
+  }
   return notes;
 }
 
@@ -571,6 +1010,7 @@ function renderHubsPage({ files, records, graph, config, mapDirRel, indexFileRel
   const indexFromMap = posixRel(mapDirRel, indexFileRel);
   const limit = Math.min(config.hubCount ?? 40, config.pageRows);
   const rows = hubRows(graph).slice(0, limit);
+  const fileRows = rows.length ? [] : fileHubRows(graph).slice(0, limit);
   const total = files.reduce((sum, file) => sum + records[file].symbols.length, 0);
   const lines = [
     '# Hubs — most-referenced declarations',
@@ -581,14 +1021,17 @@ function renderHubsPage({ files, records, graph, config, mapDirRel, indexFileRel
     '',
     `${files.length} files · ${total} symbols · import edges: ${graph.stats.resolved} resolved, ${graph.stats.ambiguous} ambiguous, ${graph.stats.unresolved} unresolved.`,
     '',
-    'Edges come from Rust `use` and TS/JS `import` or re-export statements. Resolution uses relative TS/JS specifiers and Rust module paths. External imports and missing module paths stay unresolved. Ambiguous and unresolved imports are counted separately.',
+    'Edges come from AST imports/re-exports (TS/JS including tsconfig path aliases, Python, Go, Java), Rust `use`, and local C/C++ `#include "..."`. External packages and missing paths stay unresolved. Ambiguous and unresolved imports are counted separately.',
     '',
     ...coverageNotes(files),
     ''
   ];
-  if (graph.stats.resolved) {
+  if (rows.length) {
     lines.push('| Symbol | Kind | Module | In-degree | Line |', '| --- | --- | --- | ---: | --- |',
       ...rows.map(row => `| ${escape(row.name)} | ${escape(row.kind)} | ${moduleOf(row.file, config)} | ${row.count} | [${row.line}](${relRoot}${link(row.file)}#L${row.line}) |`));
+  } else if (fileRows.length) {
+    lines.push('No symbol-level import edges; ranking files by incoming file-level imports / `#include`:', '', '| File | Module | Importers |', '| --- | --- | ---: |',
+      ...fileRows.map(row => `| [${escape(row.file)}](${relRoot}${link(row.file)}) | ${escape(moduleOf(row.file, config))} | ${row.count} |`));
   } else {
     lines.push('No resolved import edges. Browse by module:', '', '| Module | Files | Representative source |', '| --- | ---: | --- |',
       ...groups.slice(0, limit).map(group => `| ${escape(group.module)} | ${group.members.length} | ${representativeLink(group, relRoot)} |`));
@@ -597,10 +1040,8 @@ function renderHubsPage({ files, records, graph, config, mapDirRel, indexFileRel
   return [...lines, ''].join('\n');
 }
 
-export function renderOverview({ files, records, graph, config, tokens = 1024 }) {
-  const hubs = hubRows(graph);
+export function renderOverview({ files, records, graph, config, tokens = 1024, focus = '' }) {
   const total = files.reduce((sum, file) => sum + records[file].symbols.length, 0);
-  const groups = hubs.length ? [] : moduleInventory(files, records, config);
   const lines = [];
   let remaining = tokens * 4; // Existing estimate: four UTF-16 code units per token.
   const append = line => {
@@ -614,14 +1055,41 @@ export function renderOverview({ files, records, graph, config, tokens = 1024 })
   if (!append(header)) return '...'.slice(0, remaining);
   for (const note of coverageNotes(files)) append(`# ${note}`);
   append(`# import edges: ${graph.stats.resolved} resolved, ${graph.stats.ambiguous} ambiguous, ${graph.stats.unresolved} unresolved (lexical evidence)`);
-  append(hubs.length ? '# most-referenced declarations first' : '# No resolved import edges. Browse by module:');
-  const count = hubs.length || groups.length;
+  if (focus) {
+    const { seeds, ranked } = computeFocusedRanks(files, graph, focus.split(','));
+    append(`# focused PageRank around: ${seeds.join(', ')}`);
+    const limit = Math.min(ranked.length, config.hubCount ?? 40);
+    let shown = 0;
+    for (; shown < limit; shown++) {
+      const { file, score } = ranked[shown];
+      const topSymbols = (records[file]?.symbols ?? []).filter(s => s.scope === '').slice(0, 4).map(s => `${s.name}:${s.line}`).join(', ');
+      const row = `- ${file} [${moduleOf(file, config)}] score=${score.toFixed(3)}${topSymbols ? ` — ${topSymbols}` : ''}`;
+      if (!append(row)) break;
+    }
+    if (shown < ranked.length) append(`omitted: ${ranked.length - shown} files (${shown} shown; raise --tokens or hubCount)`);
+    return lines.join('\n');
+  }
+  const hubs = hubRows(graph);
+  const fileHubs = hubs.length ? [] : fileHubRows(graph);
+  const groups = (hubs.length || fileHubs.length) ? [] : moduleInventory(files, records, config);
+  append(
+    hubs.length
+      ? '# most-referenced declarations first'
+      : fileHubs.length
+        ? '# most-included / imported files first'
+        : '# No resolved import edges. Browse by module:'
+  );
+  const count = hubs.length || fileHubs.length || groups.length;
   let shown = 0;
   for (; shown < Math.min(count, config.hubCount ?? 40); shown++) {
     let row;
     if (hubs.length) {
       const hub = hubs[shown];
       row = `- ${hub.name} (${hub.kind}) ${moduleOf(hub.file, config)} ${hub.file}:${hub.line} ← ${hub.count}`;
+    } else if (fileHubs.length) {
+      const hub = fileHubs[shown];
+      const first = (records[hub.file]?.symbols ?? [])[0];
+      row = `- ${hub.file} [${moduleOf(hub.file, config)}] ← ${hub.count}${first ? ` (${escape(first.name)}:${first.line})` : ''}`;
     } else {
       const { module, members, file, symbol } = groups[shown];
       row = `- ${module} (${members.length} files) ${file}${symbol ? `:${symbol.line} ${escape(symbol.name)}` : ''}`;
@@ -666,7 +1134,7 @@ export async function generate(root = defaultRoot, { check = false, module: sele
   const mapFromIndex = posixRel(indexDirRel === '.' ? '' : indexDirRel, mapDirRel);
   const indexFromMap = posixRel(mapDirRel, indexFileRel);
   const relRoot = '../'.repeat(mapDirRel.split('/').filter(Boolean).length);
-  const graph = buildReferenceGraph(files, records);
+  const graph = buildReferenceGraph(files, records, { root, config });
 
   const outputs = new Map();
   const groups = moduleInventory(files, records, config);
@@ -780,14 +1248,15 @@ async function loadProject(root) {
 
 const usage = () => `Usage: node doc/codemap.mjs [command]
 
-No command                     incremental generation (first run, config change, cross-module edit)
---module <name>                refresh one module; needs a warm cache and no edits outside it
---check                        verify without writing; exits non-zero on drift
---find <name> [--limit N]      symbol lookup: path:line, kind, scope
---outline <file>               every declaration of one file, in source order
---map [--tokens N]             budgeted hub ranking, or module entry points without resolved edges
---json                         machine-readable output for --find and --outline
---help                         this text
+No command                         incremental generation (first run, config change, cross-module edit)
+--module <name>                    refresh one module; needs a warm cache and no edits outside it
+--check                            verify without writing; exits non-zero on drift
+--find <name> [--limit N]          symbol lookup: path:line, kind, scope
+--outline <file>                   every declaration of one file, in source order
+--refs <name|file> [--limit N]     resolved importers / #include callers (import-level evidence only)
+--map [--focus <file>] [--tokens N] budgeted hub ranking, or Personalized PageRank around focus file(s)
+--json                             machine-readable output for --find, --outline and --refs
+--help                             this text
 
 Generation reads the Git working tree of each configured root; queries reuse the cache when it is
 current. Set CODEMAP_REQUIRE_FROM when typescript/web-tree-sitter are not resolvable from the workspace.`;
@@ -796,7 +1265,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
   try {
     const args = process.argv.slice(2);
     const options = { check: false, json: false, tokens: 1024, limit: 20 };
-    const flagsWithValue = new Set(['--module', '--find', '--outline', '--tokens', '--limit']);
+    const flagsWithValue = new Set(['--module', '--find', '--outline', '--refs', '--focus', '--tokens', '--limit']);
     const booleanFlags = new Set(['--check', '--map', '--json', '--help']);
     for (let i = 0; i < args.length; i++) {
       const arg = args[i];
@@ -815,7 +1284,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
       console.log(usage());
     } else {
       const root = defaultRoot;
-      if (options.find !== undefined || options.outline !== undefined || options.map) {
+      if (options.find !== undefined || options.outline !== undefined || options.refs !== undefined || options.map) {
         const { config, files, records } = await loadProject(root);
         if (options.find !== undefined) {
           for (const note of coverageNotes(files)) console.error(note);
@@ -828,9 +1297,31 @@ if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
           for (const note of coverageNotes([result.file])) console.error(note);
           if (options.json) console.log(JSON.stringify(result, null, 1));
           else console.log([`# ${result.file} — ${result.symbols.length} declarations`, ...result.symbols.map(symbol => `${String(symbol.line).padStart(5)}  ${symbol.kind}\t${symbol.scope ? `${symbol.scope}::` : ''}${symbol.name}`)].join('\n'));
+        } else if (options.refs !== undefined) {
+          const graph = buildReferenceGraph(files, records, { root, config });
+          const result = findReferences(graph, files, options.refs, options.limit);
+          for (const note of coverageNotes(files)) console.error(note);
+          if (options.json) {
+            console.log(JSON.stringify(result, null, 1));
+          } else if (result.targetType === 'file') {
+            if (!result.refs.length) console.error(`no resolved imports/#include reference "${result.target}" (import-level evidence only)`);
+            else console.log([`# ${result.target} — ${result.refs.length} resolved importer(s) (import-level evidence only)`, ...result.refs.map(ref => `  ${ref.from}${ref.line ? `:${ref.line}` : ''}\t${ref.specifier}`)].join('\n'));
+          } else {
+            const totalRefs = result.declarations.reduce((sum, item) => sum + item.refs.length, 0);
+            if (!result.declarations.length) console.error(`no declaration matches "${options.refs}"`);
+            else if (!totalRefs) console.error(`no resolved imports reference "${options.refs}" (import-level evidence only)`);
+            else {
+              const out = [];
+              for (const item of result.declarations) {
+                out.push(`# ${item.name} (${item.kind}) ${item.file}:${item.line} — ${item.refs.length} resolved importer(s)`);
+                for (const ref of item.refs) out.push(`  ${ref.from}${ref.line ? `:${ref.line}` : ''}\t${ref.specifier}`);
+              }
+              console.log(out.join('\n'));
+            }
+          }
         } else {
-          const graph = buildReferenceGraph(files, records);
-          console.log(renderOverview({ files, records, graph, config, tokens: options.tokens }));
+          const graph = buildReferenceGraph(files, records, { root, config });
+          console.log(renderOverview({ files, records, graph, config, tokens: options.tokens, focus: options.focus || '' }));
         }
       } else {
         const result = await generate(root, { check: options.check, module: options.module });
@@ -839,6 +1330,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
     }
   } catch (error) {
     console.error(error.message);
-    process.exitCode = 1;
+    process.exitCode = error.exitCode || 1;
   }
 }

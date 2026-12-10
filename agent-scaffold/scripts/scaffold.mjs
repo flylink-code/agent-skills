@@ -3,8 +3,8 @@
  * agent-scaffold · 路由式 agent 知识体系安装器（v2）
  *
  *   node scaffold.mjs detect    <目录>
- *   node scaffold.mjs init      <目录> [--mode project|workspace] [--name 名称] [--force] [--dry-run]
- *   node scaffold.mjs adopt     <目录> [--mode project|workspace] [--name 名称] [--force] [--dry-run]
+ *   node scaffold.mjs init      <目录> [--mode project|workspace] [--name 名称] [--claude-bridge] [--force] [--dry-run]
+ *   node scaffold.mjs adopt     <目录> [--mode project|workspace] [--name 名称] [--claude-bridge] [--force] [--dry-run]
  *   node scaffold.mjs extend    <目录> --title "..." [--body "..."] [--slug x] [--dry-run]
  *   node scaffold.mjs verify    <目录>
  *   node scaffold.mjs uninstall <目录> [--dry-run]
@@ -84,6 +84,7 @@ function markerBlock(mode) {
   const ws = mode === 'workspace';
   return [
     BEGIN,
+    '',
     '## Agent 主路由（agent-kit）',
     '',
     ws
@@ -213,7 +214,7 @@ function detect(root) {
   return 0;
 }
 
-function install(root, { mode, name, force, dryRun }) {
+function install(root, { mode, name, claudeBridge, force, dryRun }) {
   head(`${mode} · ${root}${dryRun ? ' （dry-run，不落盘）' : ''}`);
   if (!exists(TEMPLATES)) {
     bad(`模板目录缺失：${TEMPLATES}`);
@@ -329,6 +330,29 @@ function install(root, { mode, name, force, dryRun }) {
     manifest.files[f.dest] = sha256(Buffer.from(body));
     ok(`${cur === null ? '创建' : '覆盖'} ${f.dest}（${lineCount(body)} 行）`);
     writes++;
+  }
+
+  if (claudeBridge) {
+    const claudeAbs = path.join(root, 'CLAUDE.md');
+    const bridgeBody = '@AGENTS.md\n';
+    const cur = readIf(claudeAbs);
+    if (cur === bridgeBody) {
+      info('CLAUDE.md 已是 @AGENTS.md 桥接，未改');
+      if (!manifest.files['CLAUDE.md']) manifest.files['CLAUDE.md'] = sha256(Buffer.from(bridgeBody));
+      skips++;
+    } else if (cur !== null && !force) {
+      warn('CLAUDE.md 已存在且非默认桥接，跳过（需要覆盖请加 --force，会先备份 .bak）');
+      skips++;
+    } else {
+      if (cur !== null && force) {
+        const bak = backupFile(claudeAbs, dryRun);
+        warn(`已备份 → ${path.relative(root, bak)}`);
+      }
+      if (!dryRun) fs.writeFileSync(claudeAbs, bridgeBody, 'utf8');
+      manifest.files['CLAUDE.md'] = sha256(Buffer.from(bridgeBody));
+      ok(`${cur === null ? '创建' : '覆盖'} CLAUDE.md（@AGENTS.md 桥接）`);
+      writes++;
+    }
   }
 
   if (!dryRun) saveManifest(root, manifest);
@@ -510,19 +534,85 @@ function verify(root) {
         errs++;
       } else {
         const src = text.split('## 事实源')[1].split('##')[0];
-        if (!/`[^`]+`/.test(src)) {
+        const refs = [...src.matchAll(/`([^`]+)`/g)].map((match) => match[1].trim());
+        if (!refs.length) {
           bad(`${f.dest} 的「事实源」没有可点击路径`);
           errs++;
+        } else {
+          for (const ref of refs) {
+            if (/[（()<>?*]|^https?:\/\//i.test(ref) || !ref.includes('/')) continue;
+            if (!exists(path.join(root, ref))) {
+              warn(`${f.dest} 的事实源路径不存在：${ref}`);
+              warns++;
+            }
+          }
         }
       }
     }
     if (CONTEXT.some((c) => f.dest === `agent/context/${c}.md`)) {
-      if (!/^---\n[\s\S]*?status:/.test(text)) {
+      if (!/^---\r?\n[\s\S]*?status:/.test(text)) {
         warn(`${f.dest} 缺 status frontmatter（归档判定会退化）`);
         warns++;
       }
     }
   }
+
+  // 检查所有扩展规则与手册（含 extend 新增）是否超预算
+  const checkedDest = new Set(plan.map((f) => f.dest));
+  for (const sub of ['agent/rules', 'agent/playbooks']) {
+    const dir = path.join(root, sub);
+    if (!exists(dir)) continue;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+      const rel = `${sub}/${entry.name}`;
+      if (checkedDest.has(rel)) continue;
+      const n = lineCount(readIf(path.join(root, rel)) || '');
+      if (n > BUDGET.DEFAULT) {
+        bad(`${rel} ${n} 行 > ${BUDGET.DEFAULT} 行预算`);
+        errs++;
+      }
+    }
+  }
+
+  // 校验 agent/index.md 中指向 agent/ 内的路径是否存在（防路由断链）
+  const indexText = readIf(path.join(root, 'agent/index.md'));
+  if (indexText) {
+    const seenRefs = new Set();
+    for (const match of indexText.matchAll(/`(agent\/[^`]+)`/g)) {
+      const ref = match[1].trim();
+      if (seenRefs.has(ref) || /[*<>（()]/.test(ref)) continue;
+      seenRefs.add(ref);
+      if (!exists(path.join(root, ref))) {
+        bad(`agent/index.md 存在断链：${ref}`);
+        errs++;
+      }
+    }
+  }
+
+  // 熵控：检查 agent/context/** 中活跃/已解决结论是否已过 valid_until
+  const now = today();
+  const walkContext = (dir) => {
+    if (!exists(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const abs = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walkContext(abs);
+        continue;
+      }
+      if (!entry.isFile() || !entry.name.endsWith('.md') || entry.name === '_TEMPLATE.md') continue;
+      const text = readIf(abs) || '';
+      const fm = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+      if (!fm) continue;
+      const statusMatch = fm[1].match(/^status:\s*([a-z]+)/m);
+      const validMatch = fm[1].match(/^valid_until:\s*(\d{4}-\d{2}-\d{2})/m);
+      const status = statusMatch?.[1] || 'active';
+      if (validMatch && ['active', 'resolved'].includes(status) && validMatch[1] < now) {
+        warn(`${path.relative(root, abs).replaceAll('\\', '/')} 已过 valid_until（${validMatch[1]}），请复核或归档`);
+        warns++;
+      }
+    }
+  };
+  walkContext(path.join(root, 'agent', 'context'));
 
   const arch = readIf(path.join(root, 'agent/context/archive/ARCHIVE_INDEX.md'));
   if (arch === null) {
@@ -638,18 +728,10 @@ function main(argv) {
     const i = argv.indexOf(name);
     return i !== -1 ? argv[i + 1] : null;
   };
-  const skip = new Set(
-    ['--name', '--title', '--body', '--slug', '--mode']
-      .map((f) => argv.indexOf(f))
-      .filter((i) => i !== -1)
-      .map((i) => i + 1),
-  );
-  const positional = argv.slice(3).filter((a, i) => !a.startsWith('--') && !skip.has(argv.indexOf(a) > -1 ? argv.indexOf(a) : -1 + 3 + i));
-  // 上面的过滤对重复参数不稳，改为显式解析：
   const pos = [];
   for (let i = 3; i < argv.length; i++) {
     if (argv[i].startsWith('--')) {
-      if (["--name", "--title", "--body", "--slug", "--mode"].includes(argv[i])) i++;
+      if (['--name', '--title', '--body', '--slug', '--mode'].includes(argv[i])) i++;
       continue;
     }
     pos.push(argv[i]);
@@ -661,6 +743,7 @@ function main(argv) {
     body: val('--body'),
     slug: val('--slug'),
     mode: val('--mode') || detectMode(root),
+    claudeBridge: flags.has('--claude-bridge'),
     force: flags.has('--force'),
     dryRun: flags.has('--dry-run'),
   };
@@ -670,7 +753,7 @@ function main(argv) {
       return detect(root);
     case 'init':
     case 'adopt':
-      return install(root, { mode: cmd, ...opts });
+      return install(root, opts);
     case 'extend':
       return extend(root, opts);
     case 'verify':
@@ -682,18 +765,19 @@ function main(argv) {
 
 用法：
   node scaffold.mjs detect    <目录>
-  node scaffold.mjs init      <目录> [--mode project|workspace] [--name 名称] [--force] [--dry-run]
-  node scaffold.mjs adopt     <目录> [--mode project|workspace] [--name 名称] [--force] [--dry-run]
+  node scaffold.mjs init      <目录> [--mode project|workspace] [--name 名称] [--claude-bridge] [--force] [--dry-run]
+  node scaffold.mjs adopt     <目录> [--mode project|workspace] [--name 名称] [--claude-bridge] [--force] [--dry-run]
   node scaffold.mjs extend    <目录> --title "..." [--body "..."] [--slug x] [--dry-run]
   node scaffold.mjs verify    <目录>
   node scaffold.mjs uninstall <目录> [--dry-run]
 
-  init      新工程：全量生成
-  adopt     旧工程：既有 AGENTS.md 只注入 marker 区块，其余零改动
-  extend    新建规则分片，在 agent/index.md 登记、记录决策并同步 manifest；根路由保持原样
-  --mode    project（默认，单工程）| workspace（doc/ + projects/ 多工程工作区）
-  --force   覆盖 agent/ 下已存在文件（先备份 .bak）
-  --dry-run 只报告，不落盘
+  init            新工程：全量生成
+  adopt           旧工程：既有 AGENTS.md 只注入 marker 区块，其余零改动
+  extend          新建规则分片，在 agent/index.md 登记、记录决策并同步 manifest；根路由保持原样
+  --mode          project（默认，单工程）| workspace（doc/ + projects/ 多工程工作区）
+  --claude-bridge 生成极简 CLAUDE.md（@AGENTS.md），兼容 Claude Code 与 AGENTS.md 共用真相源
+  --force         覆盖 agent/ 下已存在文件（先备份 .bak）
+  --dry-run       只报告，不落盘
 
 旧工程整理与重构：node migrate.mjs audit|plan|apply <目录>`);
       return cmd ? 2 : 0;

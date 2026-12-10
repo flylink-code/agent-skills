@@ -9,6 +9,7 @@ import path from 'node:path';
 const repo = path.resolve(import.meta.dirname, '..');
 const home = os.homedir();
 const HOME_TARGETS = {
+  agents: ['.agents', 'skills'],
   dsh: ['.dsh', 'skills'],
   claude: ['.claude', 'skills'],
   codex: ['.codex', 'skills'],
@@ -16,7 +17,7 @@ const HOME_TARGETS = {
   opencode: ['.config', 'opencode', 'skills']
 };
 const LIBRARY = ['.config', 'magpie', 'library', 'skills', 'code-map'];
-const MANAGED = ['SKILL.md', 'README.md', 'scripts', 'templates', 'references'];
+const MANAGED = ['SKILL.md', 'README.md', 'CHANGELOG.md', 'scripts', 'templates', 'references'];
 
 const options = { agents: [], library: false, project: '', workspace: '', dir: '', dryRun: false, list: false, help: false };
 for (let i = 2; i < process.argv.length; i++) {

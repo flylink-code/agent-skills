@@ -52,18 +52,36 @@ try {
   install('--all-agents');
   check('--all-agents leaves an empty home untouched', fs.readdirSync(fakeHome).length === 0);
   const skills = path.join(fakeHome, '.dsh', 'skills');
+  const agentsSkills = path.join(fakeHome, '.agents', 'skills');
   fs.mkdirSync(skills, { recursive: true });
+  fs.mkdirSync(agentsSkills, { recursive: true });
   fs.mkdirSync(path.join(fakeHome, '.cursor'));
   install('--all-agents', '--dry-run');
-  check('dry run leaves existing skills folder untouched', fs.readdirSync(skills).length === 0);
+  check('dry run leaves existing skills folder untouched', fs.readdirSync(skills).length === 0 && fs.readdirSync(agentsSkills).length === 0);
   install('--all-agents');
-  check('--all-agents installs only into existing skills folders',
-    fs.existsSync(path.join(skills, 'code-map', 'SKILL.md')) && fs.readdirSync(path.join(fakeHome, '.cursor')).length === 0 && fs.readdirSync(fakeHome).length === 2);
+  check('--all-agents installs only into existing skills folders (including .agents/skills and CHANGELOG.md)',
+    fs.existsSync(path.join(skills, 'code-map', 'SKILL.md')) &&
+    fs.existsSync(path.join(skills, 'code-map', 'CHANGELOG.md')) &&
+    fs.existsSync(path.join(agentsSkills, 'code-map', 'SKILL.md')) &&
+    fs.readdirSync(path.join(fakeHome, '.cursor')).length === 0 &&
+    fs.readdirSync(fakeHome).length === 3);
   install('--agent', 'codex');
   check('--agent still creates its explicit target', fs.existsSync(path.join(fakeHome, '.codex', 'skills', 'code-map', 'SKILL.md')));
 
   fs.mkdirSync(path.join(root, 'doc'), { recursive: true });
   fs.copyFileSync(path.join(skillRoot, 'scripts', 'codemap.mjs'), path.join(root, 'doc', 'codemap.mjs'));
+
+  // --help must succeed without parser packages; missing dependency must exit 2
+  const isolatedHome = path.join(root, 'empty-home');
+  fs.mkdirSync(isolatedHome);
+  const isolatedEnv = { PATH: process.env.PATH, HOME: isolatedHome, USERPROFILE: isolatedHome };
+  const helpNoDeps = spawnSync(process.execPath, [path.join(root, 'doc', 'codemap.mjs'), '--help'], { cwd: root, encoding: 'utf8', env: isolatedEnv });
+  check('--help runs without parser dependencies', helpNoDeps.status === 0 && /--refs/.test(helpNoDeps.stdout) && /--focus/.test(helpNoDeps.stdout), helpNoDeps.stderr);
+  write('doc/codemap.config.json', JSON.stringify({ roots: ['app'], extensions: ['.ts'], pageRows: 10 }));
+  write('app/a.ts', 'export function x() {}\n');
+  const missingDeps = spawnSync(process.execPath, [path.join(root, 'doc', 'codemap.mjs')], { cwd: root, encoding: 'utf8', env: isolatedEnv });
+  check('missing parser dependencies exit with code 2', missingDeps.status === 2 && /Cannot resolve/.test(missingDeps.stderr), `status=${missingDeps.status} stderr=${missingDeps.stderr}`);
+  fs.rmSync(path.join(root, 'app'), { recursive: true, force: true });
   write('doc/codemap.config.json', JSON.stringify({
     roots: ['app', 'doc'],
     extensions: ['.ts', '.tsx', '.rs', '.cs', '.go', '.java', '.c', '.cpp'],
@@ -186,12 +204,71 @@ try {
   let rejected = false;
   try { run([]); } catch (error) { rejected = String(error.stderr).includes('must be inside the project doc/'); }
   check('rejects output outside doc/', rejected);
+
+  // P1 checks: C/C++ macros, typedef, header prototypes, #include edges, TS path aliases, Python/Go/Java edges, --refs & --map --focus
+  const p1Root = path.join(root, 'p1');
+  fs.mkdirSync(path.join(p1Root, 'doc'), { recursive: true });
+  fs.copyFileSync(path.join(skillRoot, 'scripts', 'codemap.mjs'), path.join(p1Root, 'doc', 'codemap.mjs'));
+  const writeP1 = (file, text) => {
+    fs.mkdirSync(path.dirname(path.join(p1Root, file)), { recursive: true });
+    fs.writeFileSync(path.join(p1Root, file), text);
+  };
+  const runP1 = (args) => execFileSync(process.execPath, [path.join(p1Root, 'doc', 'codemap.mjs'), ...args], {
+    cwd: p1Root,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: fixtureEnv,
+  });
+  writeP1('doc/codemap.config.json', JSON.stringify({
+    roots: ['Core', 'src', 'py', 'go', 'java'],
+    extensions: ['.c', '.h', '.hpp', '.ts', '.py', '.go', '.java'],
+    excludeSegments: ['node_modules'],
+    outputDir: 'doc/codemap',
+    indexFile: 'doc/CODE_MAP_INDEX.md',
+    cacheFile: 'doc/.codemap-cache.json',
+    pageRows: 50,
+    hubCount: 20,
+    defaultModule: 'tooling',
+    modules: { 'Core/': 'firmware', 'src/': 'web', 'py/': 'python', 'go/': 'golang', 'java/': 'java' }
+  }));
+  writeP1('tsconfig.json', JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['src/*'] } } }));
+  writeP1('Core/motor.h', '#define MAX_RPM 3000\n#define CLAMP(x, a, b) ((x)<(a)?(a):(x))\ntypedef struct { int rpm; } MotorCfg_t;\nint motor_init(MotorCfg_t *cfg);\nclass SpiBus { public: int transfer(int n); };\n');
+  writeP1('Core/motor.c', '#include "motor.h"\nint motor_init(MotorCfg_t *cfg) { return cfg->rpm; }\n');
+  writeP1('src/util.ts', 'export function calc() { return 1; }\n');
+  writeP1('src/barrel.ts', "export * from '@/util';\n");
+  writeP1('src/app.ts', "import { calc } from '@/util';\nimport * as b from './barrel';\nexport function start() { return calc(); }\n");
+  writeP1('py/helpers.py', 'def parse():\n    return 1\n');
+  writeP1('py/main.py', 'from .helpers import parse\ndef entry():\n    return parse()\n');
+  writeP1('go/pkg/mathx/add.go', 'package mathx\nfunc Add(a, b int) int { return a + b }\n');
+  writeP1('go/cmd/main.go', 'package main\nimport "demo/pkg/mathx"\nfunc main() {}\n');
+  writeP1('java/demo/util/Helper.java', 'package demo.util;\npublic class Helper {}\n');
+  writeP1('java/demo/App.java', 'package demo;\nimport demo.util.Helper;\npublic class App {}\n');
+
+  const p1Gen = JSON.parse(runP1([]));
+  check('P1 resolves multi-language & tsconfig alias & #include edges', p1Gen.edges.resolved >= 6 && p1Gen.edges.ambiguous === 0, JSON.stringify(p1Gen.edges));
+  for (const [sym, expect] of [['MAX_RPM', 'Core/motor.h:1'], ['CLAMP', 'Core/motor.h:2'], ['MotorCfg_t', 'Core/motor.h:3'], ['motor_init', 'Core/motor.h:4'], ['transfer', 'Core/motor.h:5']]) {
+    const out = runP1(['--find', sym]);
+    check(`C/C++ ${sym} indexed at ${expect}`, out.includes(expect), out.trim());
+  }
+  const refsCalc = JSON.parse(runP1(['--refs', 'calc', '--json']));
+  check('--refs resolves TS alias symbol importer', refsCalc.targetType === 'symbol' && refsCalc.declarations[0]?.refs?.some(r => r.from === 'src/app.ts'), JSON.stringify(refsCalc));
+  const refsHeader = JSON.parse(runP1(['--refs', 'Core/motor.h', '--json']));
+  check('--refs resolves C/C++ #include file importer', refsHeader.targetType === 'file' && refsHeader.refs.some(r => r.from === 'Core/motor.c'), JSON.stringify(refsHeader));
+  const focused = runP1(['--map', '--focus', 'src/app.ts']);
+  check('--map --focus ranks connected files deterministically', focused.includes('focused PageRank around: src/app.ts') && focused.includes('src/util.ts') && focused === runP1(['--map', '--focus', 'src/app.ts']), focused);
 } catch (error) {
-  failures.push('unexpected error');
-  console.error(error.message);
+  if (error?.status === 2) {
+    console.error(String(error.stderr || error.message).trim());
+    process.exitCode = 2;
+  } else {
+    failures.push('unexpected error');
+    console.error(error.message);
+  }
 } finally {
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
-console.log(failures.length ? `\n${failures.length} check(s) failed` : '\nall checks passed');
-process.exitCode = failures.length ? 1 : 0;
+if (process.exitCode !== 2) {
+  console.log(failures.length ? `\n${failures.length} check(s) failed` : '\nall checks passed');
+  process.exitCode = failures.length ? 1 : 0;
+}

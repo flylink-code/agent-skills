@@ -43,7 +43,7 @@
 
 | 触发条件 | 文件 |
 | --- | --- |
-| 符号位置、声明行号、调用方 | `doc/CODE_MAP_INDEX.md`（不存在 → `code-map` skill） |
+| 符号位置、声明行号、导入关系 | `doc/CODE_MAP_INDEX.md`（不存在 → `code-map` skill） |
 
 ## 能力与生成物
 

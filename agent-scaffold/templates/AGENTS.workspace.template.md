@@ -29,14 +29,8 @@
 | 已归档历史 | `agent/context/archive/ARCHIVE_INDEX.md` |
 | 索引总表 | `agent/index.md` |
 
-## 3. 全流程阶段
+## 3. 阶段、规则与维护
 
-创建 → 实现 → 调试 → 优化 → 归档，对应 `agent/playbooks/10~50-*.md`。
-规则（约束）在 `agent/rules/*.md`，触发条件表见 `agent/index.md`；工程内需要不同做法时，在该工程 `AGENTS.md` 写明例外与理由，不要指望自动覆盖。
-
-联调时记录参与工程的版本组合、各自验证入口和联调结果。恢复旧结论前核对 `status` 与失效条件。
-
-## 4. 预算与维护
-
-本文件 ≤ 60 行；工作区 `index.md` ≤ 120 行；单文件 ≤ 200 行（Anthropic 对 CLAUDE.md 的目标值：文件越长越吃上下文、遵守率越低）。
-结构由 `agent-scaffold` 生成；加规则用 `extend`，加能力用 `skill-author`。
+- 全流程手册在 `agent/playbooks/10~50-*.md`，规则触发条件表见 `agent/index.md`。工程内需要不同做法时，在该工程 `AGENTS.md` 写明例外与理由。
+- 联调时记录参与工程的版本组合、各自验证入口和联调结果；恢复旧结论前核对 `status` 与失效条件。
+- 根路由保持 ≤ 60 行；新增规则用 `agent-scaffold` 的 `extend`，新增能力用 `skill-author`。
