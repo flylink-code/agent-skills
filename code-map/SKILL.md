@@ -8,6 +8,8 @@ description: >-
   多工程代码地图, 一个目录多个工程, workspace code map, monorepo code map,
   or when an agent needs symbol-level navigation and the repository has no LSP, embeddings or
   network access.
+metadata:
+  version: "0.1.0"
 ---
 
 # 代码地图（code map）接入与维护

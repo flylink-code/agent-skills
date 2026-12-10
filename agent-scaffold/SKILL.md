@@ -9,6 +9,8 @@ description: >-
   Use when the user asks to 建立 agent 文件体系, 初始化 agent 配置, 新工程接入 agent,
   旧工程接入 agent, 整理工程文档给 agent 用, 生成 AGENTS.md, 设计 agent 目录结构,
   避免 agent 重复做已完成的工作, 多工程隔离, 或者要把新规则加进现有体系.
+metadata:
+  version: "0.1.0"
 ---
 
 # Agent 文件体系：全流程知识与接入
