@@ -6,7 +6,7 @@
 | --- | --- |
 | [`code-map`](code-map/) | 给任意仓库建立确定性代码地图：符号索引 + 导入级引用图 + 枢纽排序，配 `--find` / `--outline` / `--map` / `--check` CLI；一个目录多个工程时每个工程各生成一份，根目录只留一张登记表（`codemap-workspace.mjs`） |
 | [`agent-scaffold`](agent-scaffold/) | 给工程/工作区搭路由式 Agent 文件体系：短入口记录构建、最小验证和工程边界，`agent/` 索引按需路由规则与五阶段手册，交接卡记录版本、验证结果与恢复步骤，支持调研归档和多工程隔离；新工程 `init`、旧工程 `migrate audit→plan→apply` 后 `adopt`（只注入 marker 区块，既有文档零改动）、`extend` 把用户新规则固化成文件、`verify`、`uninstall` |
-| [`skill-author`](skill-author/) | 按本仓库约定生成与校验新技能目录：目录名对齐 frontmatter `name`、自包含检查、README 技能表登记 |
+| [`skill-author`](skill-author/) | 按本仓库约定生成与校验新技能目录：目录名对齐 frontmatter `name`、自包含检查、README 技能表登记、独立版本与 CHANGELOG 校验 |
 
 ## 安装
 
@@ -36,6 +36,42 @@ node code-map/scripts/install.mjs --list --dry-run    # 看会写到哪里
 - 目录名 = `SKILL.md` 的 `name`（magpie 用目录名兜底，DSH 读 frontmatter，两者一致才不会分裂）。
 - 技能目录自包含：脚本、模板放各自目录内，不跨目录引用（magpie 按目录整体复制/链接）。
 - 不提交 `node_modules`、构建产物与密钥；技能里只放能被任何 Agent 直接读的文件。
+
+## 版本管理
+
+每个技能独立版本，互不牵连。约定：
+
+- **当前版本**：`SKILL.md` frontmatter 的 `metadata.version`，字符串 SemVer（如 `"0.1.0"`）。
+- **变更记录**：每个技能目录一份 `CHANGELOG.md`，最新版本在最上面，首条版本必须等于 `metadata.version`。
+- **发布标记**：Git tag `<技能名>/v<版本>`，例如 `code-map/v0.1.0`。同一仓库的多个技能各走自己的版本线，不要用仓库级 `v1.2.3`。
+- **何时升版本**：修 bug／改措辞 → patch；新增能力、脚本参数、模板或参考章节 → minor；改目录名、删/改名 CLI、改变输出契约等不兼容变更 → major。影响技能行为的改动必须升版本。
+- **基线**：此前没有版本记录的老技能，首次纳管记 `0.1.0`，CHANGELOG 写「未发布」，不补造发布日期；已有版本与记录原样保留。
+
+```powershell
+# 校验（含版本与 CHANGELOG 一致性；加 --release 要求当前版本已有 tag）
+node skill-author/scripts/new-skill.mjs check . --release
+
+# 看版本与 tag 状态 / 升版本 / 给老技能补基线
+node skill-author/scripts/new-skill.mjs version . code-map
+node skill-author/scripts/new-skill.mjs bump    . code-map patch
+node skill-author/scripts/new-skill.mjs init    . code-map
+```
+
+评审通过、版本已提交后人工打 tag（脚本不建 tag、不提交、不推送）：
+
+```powershell
+git tag -a code-map/v0.1.0 -m "code-map v0.1.0"
+git push origin code-map/v0.1.0
+```
+
+取回指定版本：
+
+```powershell
+git tag -l 'code-map/v*' --sort=-v:refname          # 列出全部版本
+git show code-map/v0.1.0:code-map/SKILL.md          # 看单个文件
+git archive --format=zip -o code-map-0.1.0.zip code-map/v0.1.0 code-map/   # 导出整个技能
+git checkout code-map/v0.1.0 -- code-map/           # 恢复到工作树（会覆盖当前文件）
+```
 
 ## 许可
 
