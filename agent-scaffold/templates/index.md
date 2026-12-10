@@ -21,7 +21,7 @@
 | 改代码前 | `agent/rules/10-code.md` |
 | 写 UI 文案 / 注释 / TODO / 提交措辞 | `agent/rules/15-audience.md` |
 | 提交 / 分支 / 回滚 | `agent/rules/20-git.md` |
-| 写文档 / 更新摘要卡 | `agent/rules/30-docs.md` |
+| 写文档 / 定稿中文正文 / 更新摘要卡 | `agent/rules/30-docs.md` |
 | 排查时的铁律 | `agent/rules/40-debug.md` |
 | 需求调研 / 选型 / 查资料 | `agent/rules/50-research.md` |
 | 归档 / 判断结论是否过期 | `agent/rules/60-archive.md` |

@@ -54,7 +54,7 @@ agent/
     10-code.md                #   改代码纪律
     15-audience.md            #   受众与措辞：UI 文案、注释、TODO 写给谁；对话痕迹不进产物
     20-git.md                 #   提交、分支、回滚
-    30-docs.md                #   文档类型（Diátaxis）、摘要卡、status
+    30-docs.md                #   文档类型（Diátaxis）、中文正文定稿（humanizer-zh）、摘要卡、status
     40-debug.md               #   排查铁律
     50-research.md            #   网上调研与采信标准
     60-archive.md             #   状态模型与归档
