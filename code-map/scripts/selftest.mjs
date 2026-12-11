@@ -59,9 +59,10 @@ try {
   install('--all-agents', '--dry-run');
   check('dry run leaves existing skills folder untouched', fs.readdirSync(skills).length === 0 && fs.readdirSync(agentsSkills).length === 0);
   install('--all-agents');
-  check('--all-agents installs only into existing skills folders (including .agents/skills and CHANGELOG.md)',
+  check('--all-agents installs only into existing skills folders (including .agents/skills, CHANGELOG.md and references/)',
     fs.existsSync(path.join(skills, 'code-map', 'SKILL.md')) &&
     fs.existsSync(path.join(skills, 'code-map', 'CHANGELOG.md')) &&
+    fs.existsSync(path.join(skills, 'code-map', 'references', 'embedded-cpp.md')) &&
     fs.existsSync(path.join(agentsSkills, 'code-map', 'SKILL.md')) &&
     fs.readdirSync(path.join(fakeHome, '.cursor')).length === 0 &&
     fs.readdirSync(fakeHome).length === 3);
@@ -256,6 +257,20 @@ try {
   check('--refs resolves C/C++ #include file importer', refsHeader.targetType === 'file' && refsHeader.refs.some(r => r.from === 'Core/motor.c'), JSON.stringify(refsHeader));
   const focused = runP1(['--map', '--focus', 'src/app.ts']);
   check('--map --focus ranks connected files deterministically', focused.includes('focused PageRank around: src/app.ts') && focused.includes('src/util.ts') && focused === runP1(['--map', '--focus', 'src/app.ts']), focused);
+
+  // P2 check: CODEMAP_WASM_DIR priority + graceful fallback on invalid/ABI-mismatched wasm
+  const badWasmDir = path.join(root, 'bad-wasm');
+  fs.mkdirSync(badWasmDir, { recursive: true });
+  fs.writeFileSync(path.join(badWasmDir, 'tree-sitter-c.wasm'), 'not-a-valid-wasm');
+  fs.rmSync(path.join(p1Root, 'doc', '.codemap-cache.json'), { force: true });
+  const fallbackRun = spawnSync(process.execPath, [path.join(p1Root, 'doc', 'codemap.mjs')], {
+    cwd: p1Root,
+    encoding: 'utf8',
+    env: { ...fixtureEnv, CODEMAP_WASM_DIR: badWasmDir },
+  });
+  check('invalid CODEMAP_WASM_DIR grammar warns and falls back cleanly',
+    fallbackRun.status === 0 && /Warning: failed to load grammar/.test(fallbackRun.stderr) && JSON.parse(fallbackRun.stdout).files === p1Gen.files,
+    `status=${fallbackRun.status} stdout=${fallbackRun.stdout} stderr=${fallbackRun.stderr}`);
 } catch (error) {
   if (error?.status === 2) {
     console.error(String(error.stderr || error.message).trim());

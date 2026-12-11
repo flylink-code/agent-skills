@@ -52,7 +52,7 @@ for (const legacy of ['Ai-Switcher', 'magpie']) {
 }
 requireScopes.push(createRequire(import.meta.url));
 
-const resolvePackage = specifier => {
+const tryResolvePackage = specifier => {
   for (const scope of requireScopes) {
     try {
       return scope.resolve(specifier);
@@ -60,6 +60,12 @@ const resolvePackage = specifier => {
       /* Not visible from this scope. */
     }
   }
+  return '';
+};
+
+const resolvePackage = specifier => {
+  const found = tryResolvePackage(specifier);
+  if (found) return found;
   throw new MissingDependencyError(specifier);
 };
 
@@ -140,12 +146,61 @@ function unwrapDeclarator(node) {
   return { node: null, hasFunc };
 }
 
+const GRAMMAR_PACKAGES = {
+  rust: 'tree-sitter-rust',
+  python: 'tree-sitter-python',
+  c_sharp: 'tree-sitter-c-sharp',
+  go: 'tree-sitter-go',
+  java: 'tree-sitter-java',
+  c: 'tree-sitter-c',
+  cpp: 'tree-sitter-cpp'
+};
+
+export function resolveGrammarCandidates(language) {
+  const fileName = `tree-sitter-${language}.wasm`;
+  const candidates = [];
+  const addCandidate = file => {
+    if (file && !candidates.includes(file)) candidates.push(file);
+  };
+  if (process.env.CODEMAP_WASM_DIR) {
+    const custom = path.join(path.resolve(process.env.CODEMAP_WASM_DIR), fileName);
+    if (fs.existsSync(custom)) addCandidate(custom);
+  }
+  const pkg = GRAMMAR_PACKAGES[language];
+  if (pkg) addCandidate(tryResolvePackage(`${pkg}/${fileName}`));
+  addCandidate(tryResolvePackage(`@vscode/tree-sitter-wasm/wasm/${fileName}`));
+  addCandidate(tryResolvePackage(`tree-sitter-wasms/out/${fileName}`));
+  return candidates;
+}
+
+let parserInitialized = false;
 async function parserFor(language) {
   if (!grammars.has(language)) {
     const { Parser, Language } = await loadTreeSitter();
-    await Parser.init();
+    if (!parserInitialized) {
+      await Parser.init();
+      parserInitialized = true;
+    }
+    const candidates = resolveGrammarCandidates(language);
+    if (!candidates.length) {
+      throw new MissingDependencyError(`tree-sitter-wasms/out/tree-sitter-${language}.wasm (or @vscode/tree-sitter-wasm / CODEMAP_WASM_DIR)`);
+    }
     const parser = new Parser();
-    parser.setLanguage(await Language.load(resolvePackage(`tree-sitter-wasms/out/tree-sitter-${language}.wasm`)));
+    let loaded = false;
+    let lastError = null;
+    for (const wasmPath of candidates) {
+      try {
+        parser.setLanguage(await Language.load(wasmPath));
+        loaded = true;
+        break;
+      } catch (error) {
+        lastError = error;
+        console.error(`Warning: failed to load grammar ${wasmPath} (${error.message}); trying fallback.`);
+      }
+    }
+    if (!loaded) {
+      throw new Error(`Unable to load tree-sitter grammar for "${language}" from [${candidates.join(', ')}]: ${lastError?.message || 'unknown error'}`);
+    }
     grammars.set(language, parser);
   }
   return grammars.get(language);

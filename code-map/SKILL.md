@@ -9,7 +9,7 @@ description: >-
   or when an agent needs symbol-level navigation and the repository has no LSP, embeddings or
   network access.
 metadata:
-  version: "0.2.0"
+  version: "0.2.1"
 ---
 
 # 代码地图（code map）接入与维护
@@ -40,7 +40,7 @@ Task Progress:
 | 只有一个仓在子目录 | `["clash-verge-rev", "doc"]` | 生成物放在工作区 `doc/`，不污染仓库 |
 | 非 git 目录 | 同上，但该目录没有 `.git` | 会遍历文件系统（受 `excludeSegments` 限制） |
 
-同时确认语言：支持 Rust、TS/TSX/MTS/CTS、JS/JSX/MJS/CJS（含 `tsconfig.json` 路径别名与 `export *`）、Python、Go、Java 的声明与导入边；C/C++ 支持宏/`typedef`/头文件函数原型与本地 `#include "..."` 文件级边；C#、Shell/PowerShell/BAT 提供声明定位（无导入边）。XAML、条件编译和宏展开不覆盖；语法诊断时如实记录。
+同时确认语言：支持 Rust、TS/TSX/MTS/CTS、JS/JSX/MJS/CJS（含 `tsconfig.json` 路径别名与 `export *`）、Python、Go、Java 的声明与导入边；C/C++ 支持宏/`typedef`/头文件函数原型与本地 `#include "..."` 文件级边（固件与 `clangd` 分层配合见 [`references/embedded-cpp.md`](references/embedded-cpp.md)）；C#、Shell/PowerShell/BAT 提供声明定位（无导入边）。XAML、条件编译和宏展开不覆盖；语法诊断时如实记录。
 
 ### Step 2: 安装生成器
 
@@ -56,7 +56,7 @@ node <skill>/scripts/install.mjs --all-agents         # 更新各 Agent 的 skil
 
 一个目录下有多个工程时，给每个工程各装一份（`--project` 逐个，或用 `--workspace <工作区>` 一次装完），**不要**把多个工程塞进同一份 `roots`，见「多工程工作区」一节。
 
-依赖三个包：`typescript`、`web-tree-sitter`、`tree-sitter-wasms`（延迟加载，`--help` 无需依赖，缺包退出码 2）。解析顺序：脚本目录 → 项目根 → 上级目录 → `CODEMAP_REQUIRE_FROM` → `CODEMAP_SIBLINGS` → `~/.codemap-deps`。新项目建议自足：
+依赖三个包：`typescript`、`web-tree-sitter`、`tree-sitter-wasms`（延迟加载，`--help` 无需依赖，缺包退出码 2）。语法 `.wasm` 优先顺序：`CODEMAP_WASM_DIR` → 独立官方包 `tree-sitter-<lang>` → `@vscode/tree-sitter-wasm` → `tree-sitter-wasms`（加载/ABI 失败自动回退）。包解析顺序：脚本目录 → 项目根 → 上级目录 → `CODEMAP_REQUIRE_FROM` → `CODEMAP_SIBLINGS` → `~/.codemap-deps`。新项目建议自足：
 
 ```powershell
 pnpm add -D typescript web-tree-sitter tree-sitter-wasms

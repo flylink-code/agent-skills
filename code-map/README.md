@@ -68,7 +68,7 @@ node <ws>\doc\codemap-workspace.mjs find clamp          # 跨工程找符号：�
 
 ## 依赖
 
-Node.js 22+，以及 `typescript`、`web-tree-sitter`、`tree-sitter-wasms`（按需加载，`--help` 不要求装包，缺包退出码 2）。解析顺序：脚本所在目录 → 项目根 → 上级目录 → `CODEMAP_REQUIRE_FROM` → `CODEMAP_SIBLINGS` → `~/.codemap-deps`。项目内自足只需：
+Node.js 22+，以及 `typescript`、`web-tree-sitter`、`tree-sitter-wasms`（按需加载，`--help` 不要求装包，缺包退出码 2）。语法 `.wasm` 按 `CODEMAP_WASM_DIR` → 独立 `tree-sitter-<lang>` → `@vscode/tree-sitter-wasm` → `tree-sitter-wasms` 逐级解析并带 ABI 失败回退；包解析顺序：脚本所在目录 → 项目根 → 上级目录 → `CODEMAP_REQUIRE_FROM` → `CODEMAP_SIBLINGS` → `~/.codemap-deps`。项目内自足只需：
 
 ```powershell
 pnpm add -D typescript web-tree-sitter tree-sitter-wasms
@@ -89,6 +89,7 @@ pnpm add -D typescript web-tree-sitter tree-sitter-wasms
 | `templates/codemap-workspace.json` | 多工程登记表配置模板（`projects` / `shared` / `indexFile`） |
 | `templates/AGENTS.section.workspace.md` | 多工程工作区根 `AGENTS.md` 的"代码地图"一节 |
 | `references/workspace.md` | 多工程为什么各建一份：设计约束、生态对照、不做的事 |
+| `references/embedded-cpp.md` | 嵌入式 C/C++ 工程：`code-map` 与 `clangd` + `compile_commands.json` 分层配合指引 |
 
 ## 支持的语言
 
