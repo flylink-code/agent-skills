@@ -167,6 +167,11 @@ function repoTags(root) {
 }
 
 // ------------------------------------------------------------------ new
+const descriptionPlaceholder = '[TODO: 简述技能作用和适用场景。]';
+const scopePlaceholder = '[TODO: 说明目标、必要输入和适用范围。]';
+const actionsPlaceholder = '[TODO: 写出关键决策、实际可用的操作和需要确认的边界。]';
+const verificationPlaceholder = '[TODO: 说明如何核对结果，以及无法完成时应报告什么。]';
+
 function newSkill(root, name, opts) {
   head(`new · ${name}`);
   if (!NAME_RE.test(name)) {
@@ -178,7 +183,7 @@ function newSkill(root, name, opts) {
     bad(`目录已存在：${name}（要覆盖加 --force）`);
     return 1;
   }
-  const desc = opts.desc?.trim().replace(/\s+/g, ' ') || `${name}：一句话说明作用。Use when the user asks to ...`;
+  const desc = opts.desc?.trim().replace(/\s+/g, ' ') || descriptionPlaceholder;
   const version = DEFAULT_BASELINE;
   const body = `---
 name: ${name}
@@ -190,38 +195,15 @@ metadata:
 
 # ${name}
 
-（一句话：给谁解决什么问题）
+${scopePlaceholder}
 
-## 何时用
+## 执行
 
-- 场景一：
-- 场景二：
+${actionsPlaceholder}
 
-**不要用在**：
+## 验收
 
-## 工作流程
-
-\`\`\`
-Task Progress:
-- [ ] Step 1:
-- [ ] Step 2:
-- [ ] Step 3:
-\`\`\`
-
-### Step 1 ·
-
-\`\`\`powershell
-node <skill>/scripts/${name}.mjs
-\`\`\`
-
-## 契约 / 产物
-
-| 产物 | 路径 | 谁写 |
-| --- | --- | --- |
-
-## 反模式
-
-- ❌
+${verificationPlaceholder}
 `;
   if (!opts.dryRun) {
     fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
@@ -260,7 +242,7 @@ node <skill>/scripts/${name}.mjs
   }
 
   head('下一步');
-  info(`写正文：${name}/SKILL.md（≤200 行，description 里放全触发关键词）`);
+  info(`补全 ${name}/SKILL.md 的占位项，description 简述能力和适用场景`);
   info(`node new-skill.mjs check ${root}`);
   return 0;
 }
@@ -359,8 +341,7 @@ function check(root, opts) {
     warns++;
   }
 
-  /** 触发关键词：description 要写清「什么时候用」，否则模型不会命中 */
-  const TRIGGER_RE = /Use when|When the user|当用户|当需要|asks to|适用于/;
+  const TRIGGER_RE = /use when|when the user|当用户|当需要|asks to|用于|适合在/i;
 
   for (const name of dirs) {
     const dir = path.join(root, name);
@@ -386,8 +367,15 @@ function check(root, opts) {
     if (!fm.description || fm.description.length < 10) {
       bad(`${name}: description 太短（要写「作用 + 什么时候用」）`);
       errs++;
+    } else if (fm.description === descriptionPlaceholder) {
+      warn(`${name}: 请补全 description 的生成器占位项，并同步 README 技能表`);
+      warns++;
     } else if (!TRIGGER_RE.test(fm.description)) {
-      warn(`${name}: description 里没有触发关键词（Use when / 当用户…），模型可能想不起来用它`);
+      warn(`${name}: 请核对 description 是否说明了适用场景（如「用于…」或「Use when…」）`);
+      warns++;
+    }
+    if ([scopePlaceholder, actionsPlaceholder, verificationPlaceholder].some((placeholder) => text.includes(placeholder))) {
+      warn(`${name}: SKILL.md 正文仍有生成器占位项，请补全或删除不适用的部分`);
       warns++;
     }
     const lines = text.replace(/\n+$/, '').split(/\r?\n/).length;

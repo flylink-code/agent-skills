@@ -1,15 +1,11 @@
 ---
 name: code-map
 description: >-
-  Bootstrap and maintain a deterministic code map for any repository: tree-sitter/TypeScript
-  symbol index rendered as Markdown pages, an import/include reference graph with hub ranking,
-  and a CLI for --find / --outline / --refs / --map [--focus] / --check. Use when the user asks to 生成代码地图,
-  更新代码地图, 接入代码地图, 符号索引, repo map, code map, symbol index, "给新项目做代码地图",
-  多工程代码地图, 一个目录多个工程, workspace code map, monorepo code map,
-  or when an agent needs symbol-level navigation and the repository has no LSP, embeddings or
-  network access.
+  Build, query and verify repository code maps and multi-project registries.
+  适用于接入、更新或检查代码地图，或用已有符号索引定位声明、导入和头文件引用。
+  仅查源码且项目没有地图时，用现有搜索工具，不自动安装。
 metadata:
-  version: "0.2.1"
+  version: "0.2.2"
 ---
 
 # 代码地图（code map）接入与维护
@@ -18,18 +14,18 @@ metadata:
 
 **明确边界**：只有导入 / `#include` 级引用证据（没有调用图、类型推断、宏展开、动态导入）；不能据此断言「没人依赖它」。
 
-## 工作流程
+## 按任务选择命令
 
-```
-Task Progress:
-- [ ] Step 1: 判定项目形态与索引根（单仓 / 多仓 / 嵌套 git / 非 git）
-- [ ] Step 2: 复制生成器到 <项目>/doc/ 并确认依赖可解析
-- [ ] Step 3: 写 codemap.config.json（roots / modules / 排除项）
-- [ ] Step 4: 跑 selftest 与首次生成，记录基线数字
-- [ ] Step 5: 验收（--check 零漂移、抽查行号、枢纽合理性）
-- [ ] Step 6: 接线文档（AGENTS.md 段、CODE_MAP.md、codemap-guide.md）
-- [ ] Step 7: 交付并说明未覆盖项
-```
+以下单工程命令在工程根目录运行。查询和检查不需要重新接入。
+
+| 请求 | 操作 |
+| --- | --- |
+| 只读定位 | `node doc/codemap.mjs` 后加 `--find <名字>`、`--outline <文件>`、`--refs <名字或文件>` 或 `--map [--focus <文件>]`。未命中时核对源码和索引范围 |
+| 只查漂移 | `node doc/codemap.mjs --check`，报告实际差异或执行错误；不自动改写生成物 |
+| 刷新已有地图 | 复用已有配置，运行 `node doc/codemap.mjs`，再加 `--check` 验证。`--map` 只排序，不重建 |
+| 首次接入 | 按下方流程配置、生成和验收。多个独立工程先看「多工程工作区」 |
+
+## 首次接入
 
 ### Step 1: 判定项目形态
 
@@ -44,12 +40,10 @@ Task Progress:
 
 ### Step 2: 安装生成器
 
-把 `scripts/codemap.mjs` 复制到 `<项目>/doc/codemap.mjs`（**不要**直接引用 skill 目录：skill 目录可能被清理或只读）。仓库里可以直接用安装脚本完成，它还会保留项目已有的配置：
+安装脚本会写入 `<项目>/doc/codemap.mjs`，保留已有配置。先用 `--dry-run` 核对目标；如有本地定制，先比对再决定是否替换。项目接入不需要同步技能库或其他 Agent 的安装目录。
 
 ```powershell
 node <skill>/scripts/install.mjs --project <项目>     # 复制 codemap.mjs + 配置模板（不覆盖已有 config）
-node <skill>/scripts/install.mjs --library            # 更新 magpie 库里的副本
-node <skill>/scripts/install.mjs --all-agents         # 更新各 Agent 的 skills 目录
 ```
 
 生成器默认以自身所在目录的上一级为根，因此放在 `doc/` 下即"项目根 = 工作区根"。
@@ -66,7 +60,7 @@ $env:CODEMAP_REQUIRE_FROM = 'D:\tools\frontend-deps'   # 该目录下要有 node
 
 ### Step 3: 写配置
 
-复制 `templates/codemap.config.json` 到 `<项目>/doc/codemap.config.json`，逐项确认：
+检查 `<项目>/doc/codemap.config.json`，仅在缺失时从 `templates/codemap.config.json` 复制。逐项确认：
 
 | 字段 | 含义 | 注意 |
 | --- | --- | --- |
@@ -139,7 +133,7 @@ selftest 与生成器用同一套依赖解析，缺包时以退出码 2 提示�
 
 ### 落地步骤
 
-1. 一次把每个工程接上（已有配置不覆盖），并在工作区 `doc/` 放编排脚本、登记表与 `AGENTS.md` 片段：
+1. 确认要接入的工程范围。工作区级安装先加 `--dry-run` 核对清单；只接入单个工程时改用 `--project`。工作区命令会在 `doc/` 放编排脚本、登记表与 `AGENTS.md` 片段：
    ```powershell
    node <skill>/scripts/install.mjs --workspace <工作区>
    ```
@@ -166,13 +160,11 @@ selftest 与生成器用同一套依赖解析，缺包时以退出码 2 提示�
 
 ## 日常维护
 
-- 任何文件增删改后：`node doc/codemap.mjs` → `node doc/codemap.mjs --check`。
-- 多工程工作区：只重跑你改的那个工程；提交前跑 `node doc/codemap-workspace.mjs check`，它会汇总所有工程。
+- 索引范围内的源码、配置或生成器发生变化且需要刷新时：`node doc/codemap.mjs` → `node doc/codemap.mjs --check`。
+- 单工程任务只刷新和检查该工程。工作区级 `find`、`check` 会读取多个工程，`build` 会重建各工程地图和根登记表；只在任务范围覆盖这些工程时运行。
 - 只改一个模块且缓存已热：`--module <名字>`；跨模块或改配置时必须无参数全量。
 - 机器可读输出：`--find` / `--outline` / `--refs` 加 `--json`；`--refs <名字|文件>` 查导入/包含者；`--map --focus <文件> --tokens N` 按 Personalized PageRank 聚焦当前任务相关文件。
-- 缓存可随时删；删除后会全量重解析，结果不变。
-- 生成物随代码提交，评审时当作 diff 看；**不要手改**。
-- 升级生成器后先删缓存再生成（缓存带脚本指纹，通常会自动失效）。
+- 升级生成器后正常生成即可，缓存带脚本指纹，通常会自动失效。生成物按项目约定纳入版本管理，**不要手改**。
 
 ## 排错
 

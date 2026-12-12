@@ -12,6 +12,7 @@
 
 ## 按任务取资料
 
+- 只问问题、要方案或评审时不改文件。需要判断行动边界、证据或交付方式 → `agent/rules/00-global.md`。
 - 续接工作 → `agent/context/plan.md`，先核对最近一次验证的版本和结果。
 - 确认需求或协议 → `agent/context/requirements.md`、`agent/context/software.md` 中的现行原件。
 - 遇到似曾解决的问题 → `agent/context/archive/ARCHIVE_INDEX.md`，核对状态与失效条件。

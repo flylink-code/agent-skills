@@ -1,5 +1,9 @@
 # 更新记录
 
+## [0.2.2] - 未发布
+
+- 区分只读定位、漂移检查、刷新和首次接入；保留工程已有配置，明确工作区命令涉及的工程范围。
+
 ## [0.2.1] - 未发布
 
 - 升级 Tree-sitter 语法 `.wasm` 为多源逐级解析：`CODEMAP_WASM_DIR` → 独立官方包 `tree-sitter-<lang>` → `@vscode/tree-sitter-wasm` → `tree-sitter-wasms`，高优先源加载或 ABI 不匹配时告警并自动回退。

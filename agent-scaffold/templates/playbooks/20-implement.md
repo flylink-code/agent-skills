@@ -6,13 +6,13 @@
 
 ```
 Task Progress:
-- [ ] Step 1: 确认当前任务与验收标准（读 plan.md + requirements.md）
-- [ ] Step 2: 用 code-map 定位，读懂上下游
-- [ ] Step 3: 拆成可独立验证的小步（每步 ≤ 半个工作日）
+- [ ] Step 1: 确认任务与验收标准，续接工作时核对 plan.md 和 requirements.md
+- [ ] Step 2: 定位源码，读懂上下游
+- [ ] Step 3: 按可独立验证的行为拆步
 - [ ] Step 4: 写代码 + 就地自测
 - [ ] Step 5: 跑测试 / 最小可执行路径
-- [ ] Step 6: 提交（一个提交一件事）
-- [ ] Step 7: 更新卡与进度
+- [ ] Step 6: 获准后提交
+- [ ] Step 7: 按需更新卡与进度
 ```
 
 ### Step 1: 对齐
@@ -27,17 +27,21 @@ Task Progress:
 
 ### Step 2: 定位
 
+按 `agent/rules/10-code.md` 选择导航方式。已有代码地图时可在工程根目录只读查询：
+
 ```powershell
-node doc/codemap.mjs --find <符号>      # 声明与引用
-node doc/codemap.mjs --outline <文件>   # 文件结构
+node doc/codemap.mjs --find <符号>      # 声明位置
+node doc/codemap.mjs --outline <文件>   # 文件内声明
+node doc/codemap.mjs --refs <文件>      # 已解析的导入或包含者，不是调用关系
+node doc/codemap.mjs --map             # 入口排序，不写文件
 ```
 
-拿不到就说明地图过期 → 先 `--map` 重建，再动手。
+查不到先核对索引范围和源码，用 LSP 或 `rg` 补查。怀疑漂移时用 `node doc/codemap.mjs --check`；需要且获准刷新时运行不带参数的 `node doc/codemap.mjs`，再复查。
 
 ### Step 3: 拆步
 
 每步满足：能单独提交、能单独验证、失败能单独回退。
-拆不动的部分（大重构）单独开分支，先立基线再动。
+无法拆分的大重构，先建立可复验的基线。
 
 ### Step 4: 写
 
@@ -49,6 +53,8 @@ node doc/codemap.mjs --outline <文件>   # 文件结构
 
 ### Step 5: 验
 
+从能覆盖目标行为的最小检查开始，按影响范围选择适用层次：
+
 | 层次 | 做什么 |
 | --- | --- |
 | 单点 | 目标函数/模块的输入输出 |
@@ -59,9 +65,9 @@ node doc/codemap.mjs --outline <文件>   # 文件结构
 
 ### Step 6: 提交
 
-按 `agent/rules/20-git.md`。提交信息写「为什么」，不是「改了什么」。
+仅在获准提交时按 `agent/rules/20-git.md` 执行。否则保留工作树改动并报告验证结果。
 
-### Step 7: 更新
+### Step 7: 更新（涉及交接、接口变更或重大取舍时）
 
 - `agent/context/plan.md`：移出已完成的待办，保留最近一次验证的命令或用例、结果及证据位置。仍有工作时写接手人从哪里继续；若阻塞，写触发恢复的条件和满足后先做的动作
 - `agent/context/software.md`：接口/模块变化
@@ -70,9 +76,9 @@ node doc/codemap.mjs --outline <文件>   # 文件结构
 ## 完成判据
 
 - 每一步都有独立的验证证据（日志/测试/截图）
-- 新增的 UI 串、注释、TODO、文档没有对话痕迹（按 `agent/rules/15-audience.md` 的禁用语表扫一遍）
+- 新增的 UI 串、注释、TODO、文档脱离本次对话也能读懂
 - 任何一步失败都能单独回退
-- 新会话读 `plan.md` 能接着干
+- 需要交接时，新会话读 `plan.md` 能接着干
 
 ## 反模式
 

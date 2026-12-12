@@ -149,6 +149,30 @@ test('bump 同步 metadata.version 与 CHANGELOG 首条', (t) => {
   run(['check', root]);
 });
 
+test('new 预览不写入，check 区分未填骨架和已完成的纯文本技能', (t) => {
+  const root = tempDir(t);
+  const readme = path.join(root, 'README.md');
+  const table = '| 技能 | 用途 |\n| --- | --- |\n';
+  fs.writeFileSync(readme, table);
+  const args = ['new', root, 'text-skill'];
+  run([...args, '--dry-run']);
+  assert.deepEqual(fs.readdirSync(root), ['README.md']);
+  assert.equal(fs.readFileSync(readme, 'utf8'), table);
+  run(args);
+  assert.match(run(['check', root]), /0 个错误，2 个警告/);
+  const entry = path.join(root, 'text-skill', 'SKILL.md');
+  const generated = fs.readFileSync(entry, 'utf8');
+  assert.ok(!generated.includes('scripts/text-skill.mjs'));
+  const description = '用于评审文档里的术语一致性。';
+  for (const file of [entry, readme]) {
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/\[TODO: [^\]]+\]/, description));
+  }
+  assert.match(run(['check', root]), /0 个错误，1 个警告/);
+  const frontmatter = fs.readFileSync(entry, 'utf8').split('\n# ')[0];
+  fs.writeFileSync(entry, `${frontmatter}\n# 术语检查\n\n对照术语表列出不一致的位置和推荐写法。\n`);
+  assert.match(run(['check', root]), /0 个错误，0 个警告/);
+});
+
 test('new 生成版本与 CHANGELOG，init 可给老技能补基线', (t) => {
   const root = tempDir(t);
   fs.mkdirSync(root, { recursive: true });

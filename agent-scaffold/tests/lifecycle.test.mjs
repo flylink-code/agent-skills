@@ -25,6 +25,24 @@ function project(t) {
 }
 
 for (const mode of ['project', 'workspace']) {
+  for (const command of ['init', 'adopt']) {
+    test(`${command} routes to installed task rules (${mode})`, (t) => {
+      const { run, at } = project(t);
+      if (command === 'adopt') fs.writeFileSync(at('AGENTS.md'), 'Local conventions\n');
+      run(command, ['--mode', mode]);
+      const router = fs.readFileSync(at('AGENTS.md'), 'utf8');
+      const index = fs.readFileSync(at('agent/index.md'), 'utf8');
+      assert.ok(router.trimEnd().split(/\r?\n/).length <= 60);
+      assert.ok(router.includes('`agent/rules/00-global.md`'));
+      const routes = [...index.matchAll(/`(agent\/rules\/[^`]+\.md)`/g)].map((match) => match[1]);
+      const installed = fs.readdirSync(at('agent/rules')).map((file) => `agent/rules/${file}`);
+      assert.deepEqual(routes.sort(), installed.sort());
+      for (const match of router.matchAll(/`(agent\/[^`<>*]+\.md)`/g)) {
+        assert.ok(fs.existsSync(at(match[1])), match[1]);
+      }
+    });
+  }
+
   test(`init / extend / verify / uninstall (${mode})`, (t) => {
     const { root, run, at } = project(t);
     run('init', ['--mode', mode, '--dry-run']);

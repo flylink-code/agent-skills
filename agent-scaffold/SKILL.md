@@ -1,16 +1,11 @@
 ---
 name: agent-scaffold
 description: >-
-  Build or adopt a router-based agent knowledge system for a project: a short AGENTS.md
-  router, an agent/ index layer, and rule / playbook / context shards that cover the whole
-  lifecycle (create, implement, debug, optimize, archive), plus research rules, archive indexes
-  that stop agents from redoing finished work, multi-project isolation, and a non-destructive
-  adopt mode for legacy repos with existing AGENTS.md and lots of old documents.
-  Use when the user asks to 建立 agent 文件体系, 初始化 agent 配置, 新工程接入 agent,
-  旧工程接入 agent, 整理工程文档给 agent 用, 生成 AGENTS.md, 设计 agent 目录结构,
-  避免 agent 重复做已完成的工作, 多工程隔离, 或者要把新规则加进现有体系.
+  Set up or maintain AGENTS.md and agent/ for projects and multi-project workspaces.
+  适用于新旧工程接入 Agent、整理规则与交接资料、配置多工程隔离，或校验和扩展已有体系。
+  普通开发、排查或查阅现有规则不需要重新接入。
 metadata:
-  version: "0.2.0"
+  version: "0.2.1"
 ---
 
 # Agent 文件体系：全流程知识与接入
@@ -18,19 +13,15 @@ metadata:
 给一个工程（或一个包含多个工程的工作区）搭一套**路由式** Agent 知识体系：主文件保留构建、验证、边界与索引，
 流程与规则按需读取。目标是让下一个会话（或下一个模型）不用重新问一遍、不用重做已完成的事。
 
-## 它解决什么
+## 按请求选择入口
 
-| 症状 | 本体系的对应件 |
+| 请求 | 操作 |
 | --- | --- |
-| 模型给个结论就停，把活推回给人 | `rules/00-global.md`「推进与停止」+「输出形状」（按任务组织，给出可执行的判据） |
-| 满口套话、答复像推理笔记，离开前面的播报就读不懂 | `rules/00-global.md`「语言与写作」「答复自包含」（为读者重写，不复用推理简写） |
-| 只说「根因未定」，不给可执行的下一步 | `agent/rules/40-debug.md` + `playbooks/30-debug.md` |
-| 新会话重复做已经做完的事 | `agent/context/archive/ARCHIVE_INDEX.md` + `rules/60-archive.md` |
-| 引用几个月前的结论当现状 | 文档 `status` 字段 + 归档卡「失效条件」 |
-| 需求/选型拍脑袋 | `rules/50-research.md`（先查本地，按决策风险补充外部证据） |
-| 改 A 工程顺手动了 B 工程 | `rules/70-isolation.md`（默认互不读写） |
-| 代码 / UI / 文档里留下「按照用户要求…」 | `rules/15-audience.md`（写给最终读者，对话痕迹只进回复） |
-| 规则越写越长，模型开始不遵守 | 三层预算 + `verify` 机器校验 |
+| 盘点、评审或只要方案 | `detect`，按需 `migrate audit`；已接入时用 `verify`。只读，不运行会写文件的 `plan` |
+| 新建或接入 | 按下方接入流程选择 `init` 或 `adopt`。仅接入不要求迁移旧文档 |
+| 调整已有规则 | 定位原规则和引用它的手册，修改原条目，不新增重复约束；行为边界见 `agent/rules/00-global.md` |
+| 新增独立规则 | 直接看末尾的 `extend`，补全规则后 `verify` |
+| 升级已接入工程 | 先 `verify`，按「验收与回滚」比对模板，不用 `--force` 批量覆盖 |
 
 ## 三层预算（为什么主文件必须短）
 
@@ -40,8 +31,7 @@ metadata:
 | 索引层 | `agent/index.md` | ≤ 120 行 | 新增能力时 |
 | 内容层 | `agent/rules/*`、`playbooks/*`、`context/*` | 单文件 ≤ 200 行 | 高频 |
 
-依据（2026-11 复核）：Anthropic 对 CLAUDE.md 的要求是 *target under 200 lines* ——「Longer files consume more context and reduce adherence」（`code.claude.com/docs/en/memory`）；
-`AGENTS.md` 规范（agents.md）明说没有必填字段、就是普通 Markdown，也没有行数要求。所以 200 是外部建议，60 是本体系自定的**路由预算**。
+这些是本工具的维护预算，不是某个模型的上下文限制。入口只放工程特有的信息和按需阅读的路径。
 
 ## 生成的目录
 
@@ -50,7 +40,7 @@ AGENTS.md                     # 路由层（≤60 行）
 agent/
   index.md                    # 索引层：触发条件 → 文件
   rules/                      # 约束
-    00-global.md              #   写作与措辞、答复自包含、推进与停止、证据分级、输出形状
+    00-global.md              #   任务边界、推进与停止、证据来源、交付与交接
     10-code.md                #   改代码纪律
     15-audience.md            #   受众与措辞：UI 文案、注释、TODO 写给谁；对话痕迹不进产物
     20-git.md                 #   提交、分支、回滚
@@ -73,24 +63,14 @@ agent/
 ```
 
 工作区模式（`--mode workspace`）把 `AGENTS.md` 换成工作区路由（工程清单在 `agent/index.md`），
-`projects/` 下每个子目录各自再跑一次工程级 `init`。**代码地图不在这里**：
+只在约定的 `projects/` 子工程内分别判定是否需要 `init` 或 `adopt`。**代码地图不在这里**：
 沿用 `code-map` 的 `doc/CODE_MAP_INDEX.md` 契约，避免两套地图漂移。
 
 ## 接手入口
 
 从目标工程现有 README、CI 或维护文档取构建目录、最小验证命令和高代价边界。已有可靠入口时直接链接。旧工程优先复用原说明，补充信息写入 `agent/context/software.md`。
 
-## 工作流程
-
-```
-Task Progress:
-- [ ] Step 1: detect，判断形态（新工程 / 旧工程 / 多工程工作区）
-- [ ] Step 2: 旧工程先 audit + plan，把重构方案给用户确认
-- [ ] Step 3: dry-run，把会写什么念给用户
-- [ ] Step 4: init 或 adopt（工作区先工作区级，再逐工程）
-- [ ] Step 5: 核对工程命令、填事实卡与交接记录
-- [ ] Step 6: 运行 verify，再做一次真实任务验收，说明回滚入口
-```
+## 接入流程
 
 ### Step 1 · 判定形态
 
@@ -103,9 +83,9 @@ node <skill>/scripts/scaffold.mjs detect <目录>
 | 新工程 | 无 `AGENTS.md`、无 `agent/` | `init` |
 | 旧工程·干净 | 有 `AGENTS.md`，无 kit marker | 先 `migrate audit`，再 `adopt` |
 | 旧工程·已接入 | 有 kit marker | `adopt`，只替换 marker 区块，幂等 |
-| 多工程工作区 | 有 `doc/` + `projects/` | `init --mode workspace`，再逐工程 `init` |
+| 多工程工作区 | 有 `doc/` + `projects/` | 根目录 `init` 或 `adopt` 加 `--mode workspace`，子工程分别处理 |
 
-### Step 2 · 旧工程先盘点（不许上来就搬文件）
+### Step 2 · 旧工程先盘点，迁移可选
 
 ```powershell
 node <skill>/scripts/migrate.mjs audit <目录>          # 只读：清点文档、重复、孤儿目录
@@ -113,8 +93,7 @@ node <skill>/scripts/migrate.mjs plan  <目录>          # 生成 .agent-kit/MIG
 node <skill>/scripts/migrate.mjs apply <目录> --yes    # 按计划执行，git 分支上跑，逐批提交
 ```
 
-原则：**先整理、再适配**。旧文档可以移动/加 `status` 头，但内容一个字不改；
-所有移动用 `git mv`，可 `git revert`。计划里没有的动作，`apply` 不会做。
+只接入时，盘点后直接预览 `adopt`。明确需要整理旧文档时才生成计划。`apply` 要求 Git 工作区干净，默认建分支、移动文档或补 `status` 头并逐批提交。先让用户确认具体计划和 Git 操作；`--yes` 不能代替授权。
 
 ### Step 3 · 预览
 
@@ -123,7 +102,7 @@ node <skill>/scripts/scaffold.mjs init  <目录> --dry-run
 node <skill>/scripts/scaffold.mjs adopt <目录> --dry-run
 ```
 
-必须念给用户听，尤其 `adopt`：告诉他只会动 `AGENTS.md` 的 marker 段。
+预览使用与实际执行相同的模式和选项。概括新增、跳过、覆盖的范围和风险，不逐行复述输出。`adopt` 会补建缺失文件，并只修改既有 `AGENTS.md` 的 marker 段。
 
 ### Step 4 · 执行
 
@@ -143,7 +122,7 @@ node <skill>/scripts/scaffold.mjs adopt <目录> [--claude-bridge]
 
 ### Step 5 · 填充事实卡（只写指针，不搬正文）
 
-四段固定，示例与写法在 `agent/rules/30-docs.md`（`verify` 会查「事实源」段里有没有可点路径）：
+需求、硬件、软件三张卡按以下四段填写，示例见 `agent/rules/30-docs.md`（`verify` 会查「事实源」段里有没有可点路径）：
 
 | 段 | 写什么 |
 | --- | --- |
@@ -153,7 +132,7 @@ node <skill>/scripts/scaffold.mjs adopt <目录> [--claude-bridge]
 | `## 最后更新` | 日期 / 更新人 |
 
 `plan.md` 记录当前目标、最近验证的版本与环境、命令、实际结果、证据位置和下一步判据。
-这三张卡是「事实源指针」，不是正文副本 —— 正文会过期，链接不会。
+事实卡只记结论和原件指针，原件移动或换版时同步核对。
 
 ### Step 6 · 验收与回滚
 
@@ -171,7 +150,7 @@ node <skill>/scripts/scaffold.mjs uninstall <目录> --dry-run
 
 ## 把用户的新想法固化进体系
 
-用户随时会说「再加一条规则」「这里要这样」。**不要手改模板，也不要只改一个文件**：
+先区分本次偏好与长期约束。只有明确要长期复用、且没有对应条目的工程规则才用 `extend`：
 
 ```powershell
 node <skill>/scripts/scaffold.mjs extend <目录> --title "日志必须带时间戳与设备序列号" `
@@ -181,11 +160,11 @@ node <skill>/scripts/scaffold.mjs extend <目录> --title "日志必须带时间
 `extend` 会：按现有编号 +10 建 `agent/rules/NN-slug.md` → 往 `agent/index.md` 规则表加一行 →
 在 `agent/context/decisions.md` 记一条带「为什么 / 影响面 / 可逆性」的决策 →
 同步 manifest。新增规则只在索引登记。
-新增**能力**（不是规则）用 `skill-author`，两种都要先跟用户确认落到哪一层。
+补全新文件中的规则与示例，再运行 `verify`。跨项目复用的独立工作流可用 `skill-author`；不要把某个模型的提示词或临时回复格式固化到所有工程。
 
 ## 阶段与规则的接线
 
-- 五个阶段依次使用 `playbooks/10~50-*.md`。每个阶段按任务查 `agent/index.md`，选择对应规则。
+- 按 `agent/index.md` 选择当前任务需要的手册和规则，不要求依次走完五个阶段。
 - 归档不是终点：每条必须有**状态 + 失效条件**；`workaround` 不得标成已修复 —— 否则下一个 agent 会把已绕过的问题当已解决。
 - 需求/选型先查本地，按风险与证据缺口做外部核验；采信标准见 `rules/50-research.md`（官方文档 > 有署名工程博客 > 论坛）。
 

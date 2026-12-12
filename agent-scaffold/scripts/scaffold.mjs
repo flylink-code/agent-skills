@@ -88,9 +88,10 @@ function markerBlock(mode) {
     '## Agent 主路由（agent-kit）',
     '',
     ws
-      ? '本工作区已接入路由式 agent 知识体系。**先读 `agent/index.md`**；工程内的任务去 `projects/<工程>/AGENTS.md`，工程之间互不干扰。'
-      : '本工程已接入路由式 agent 知识体系。**先读 `agent/index.md`**，按「触发条件 → 文件」跳转，不要全仓盲扫。',
+      ? '在 `agent/index.md` 查工程清单。工程内任务读 `projects/<工程>/AGENTS.md`，默认不读写其他工程。'
+      : '按任务从 `agent/index.md` 选读规则、手册和事实卡。',
     '',
+    '- 只问问题、要方案或评审时不改文件。行动边界和证据判断见 `agent/rules/00-global.md`。',
     ws
       ? '- 跨工程任务先在索引中确认范围与隔离规则。各工程的接手命令见该工程入口。'
       : '- 接手工程时查 `agent/context/software.md` 的运行与验证命令，读 `agent/context/plan.md` 对齐进度。',
