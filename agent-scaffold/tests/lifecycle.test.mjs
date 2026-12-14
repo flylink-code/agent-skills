@@ -178,3 +178,94 @@ test('verify handles CRLF frontmatter, checks extended rule budgets, dead links,
   const deadOut = run('verify', [], 1);
   assert.ok(deadOut.includes('存在断链：agent/rules/99-missing.md'), deadOut);
 });
+
+test('verify locates real placeholders, respects examples and explicit applicability', t => {
+  const { run, at } = project(t);
+  fs.writeFileSync(at('Makefile'), '');
+  assert.match(run('init'), /最小验证/);
+  const initial = run('verify');
+  assert.match(initial, /AGENTS.md:9 尚未填写/);
+  assert.match(initial, /plan.md:.*尚未填写/);
+  assert.match(initial, /可选代码地图/);
+  fs.writeFileSync(at('AGENTS.md'), '根目录 `npm test`，待上板。\n```md\n【待填】\n```\n> （填写）\n');
+  fs.writeFileSync(at('agent/context/hardware.md'), '---\nstatus: active\n---\n## 事实源\n纯软件工程，无独立硬件依赖。\n');
+  const updated = run('verify', ['--verbose']);
+  assert.doesNotMatch(updated, /AGENTS.md:\d+ 尚未填写|hardware.md:.*尚未填写|被手工改过/);
+  assert.match(updated, /2 个受管文件已由工程定制/);
+  assert.match(updated, /最近一次验证/);
+  fs.appendFileSync(at('AGENTS.md'), '必读 `doc/CODE_MAP_INDEX.md`，运行 `node scripts/test.js`');
+  assert.match(run('verify'), /明确引用的代码地图缺失/);
+  assert.match(run('verify'), /脚本路径不存在/);
+});
+
+test('recursive verify follows nested workspaces, reports child errors and ignores build trees', t => {
+  const { run, at } = project(t);
+  run('init', ['--mode', 'workspace']);
+  const child = 'projects/team/modules/controller';
+  for (const dir of ['projects/team', child, 'build/ignore']) {
+    const init = spawnSync(process.execPath, [cli, 'init', at(dir)]);
+    assert.equal(init.status, 0);
+  }
+  fs.unlinkSync(at(`${child}/agent/index.md`));
+  fs.mkdirSync(at('projects/empty'));
+  fs.mkdirSync(at('projects/doc'));
+  fs.writeFileSync(at('projects/doc/README.md'), 'docs');
+  fs.mkdirSync(at('examples/sample'), { recursive: true });
+  fs.writeFileSync(at('examples/sample/Makefile'), '');
+  fs.writeFileSync(at('projects/team/README.md'), '');
+  fs.appendFileSync(at('agent/index.md'), '\n`projects/team/README.md`\n');
+  assert.doesNotMatch(run('verify'), /代码地图|缺失 agent\/index/);
+  const found = run('detect', ['--recursive']);
+  assert.match(found, /已接入 3 · 未接入 1 · 文档仓 1 · 骨架 1/);
+  const out = run('verify', ['--recursive'], 1);
+  assert.match(out, /projects\/team\/modules\/controller · ERROR/);
+  assert.match(out, /复核入口：projects\/team/);
+  assert.match(out, /缺少工程入口：modules\/controller/);
+  assert.doesNotMatch(out, /build\/ignore/);
+  fs.appendFileSync(at('agent/index.md'), '\n`projects/missing/AGENTS.md`\n');
+  assert.match(run('verify', [], 1), /工程断链/);
+});
+
+test('invalid options fail before writing', t => {
+  const { run, root } = project(t);
+  for (const args of [['--recursive'], ['--mode', 'unknown'], ['--name'], ['--mode', '--force'], ['extra']]) run('init', args, 2);
+  run('verify', ['--recurisve'], 2);
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+
+test('nested gitlinks, shared remotes, uninitialized modules and read-only status', t => {
+  const { root, at, run } = project(t);
+  const source = project(t).root;
+  function git(dir, ...args) {
+    const result = spawnSync('git', ['-C', dir, '-c', 'protocol.file.allow=always', '-c', 'user.name=Test',
+      '-c', 'user.email=test@example.org', '-c', 'commit.gpgSign=false', ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  }
+  git(source, 'init');
+  fs.writeFileSync(path.join(source, 'Makefile'), 'one');
+  git(source, 'add', '.');
+  git(source, 'commit', '-m', 'first');
+  const first = git(source, 'rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(source, 'Makefile'), 'two');
+  git(source, 'commit', '-am', 'second');
+  git(root, 'init');
+  run('init', ['--mode', 'workspace']);
+  git(root, 'submodule', 'add', source, 'projects/product');
+  const product = at('projects/product');
+  git(product, 'submodule', 'add', source, 'modules/common');
+  git(product, 'commit', '-am', 'add nested module');
+  git(root, 'add', 'projects/product');
+  git(at('projects/product/modules/common'), 'checkout', first);
+  fs.appendFileSync(at('.gitmodules'), '\n[submodule "pending"]\n path = projects/pending\n url = ./unused\n');
+  fs.appendFileSync(at('agent/index.md'), '\n`projects/pending/AGENTS.md`\n');
+  const snapshot = () => fs.readdirSync(root, { recursive: true }).filter(file => fs.statSync(at(file)).isFile())
+    .map(file => [file, fs.readFileSync(at(file)).toString('base64')]);
+  const before = snapshot();
+  const out = run('verify', ['--recursive']);
+  assert.match(out, /子模块未初始化 · projects\/pending/);
+  assert.match(out, /子模块版本偏移/);
+  assert.match(out, /公共仓库存在不同版本/);
+  assert.ok(out.includes(`projects/product/modules/common · ${first}`));
+  assert.deepEqual(snapshot(), before);
+});

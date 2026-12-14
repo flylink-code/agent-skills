@@ -2,16 +2,17 @@
 /**
  * agent-scaffold · 路由式 agent 知识体系安装器（v2）
  *
- *   node scaffold.mjs detect    <目录>
+ *   node scaffold.mjs detect    <目录> [--recursive] [--verbose]
  *   node scaffold.mjs init      <目录> [--mode project|workspace] [--name 名称] [--claude-bridge] [--force] [--dry-run]
  *   node scaffold.mjs adopt     <目录> [--mode project|workspace] [--name 名称] [--claude-bridge] [--force] [--dry-run]
  *   node scaffold.mjs extend    <目录> --title "..." [--body "..."] [--slug x] [--dry-run]
- *   node scaffold.mjs verify    <目录>
+ *   node scaffold.mjs verify    <目录> [--recursive] [--verbose]
  *   node scaffold.mjs uninstall <目录> [--dry-run]
  *
  * 纯 Node，无依赖。adopt 对既有 AGENTS.md 只做 marker 区块注入，区块外零改动。
  * 旧工程整理与重构见同目录 migrate.mjs（audit / plan / apply）。
  */
+import { classify, inventory, checkRoutes, contentChecks, repository } from './inspection.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -168,7 +169,17 @@ function detectMode(root) {
 }
 
 // ---------------------------------------------------------------- commands
-function detect(root) {
+function reportChanges(root, manifest, output) {
+  const files = Object.entries(manifest.files || {});
+  const changed = files.filter(([rel, hash]) => {
+    const file = path.join(root, rel);
+    return exists(file) && sha256(fs.readFileSync(file)) !== hash;
+  });
+  if (changed.length) output(`${changed.length} 个受管文件已由工程定制，卸载时保留`);
+  else if (files.every(([rel]) => exists(path.join(root, rel)))) output(`manifest 一致 · ${files.length} 个受管文件`);
+}
+
+function detect(root, verbose) {
   head(`detect · ${root}`);
   if (!exists(root)) {
     bad(`目录不存在：${root}`);
@@ -192,9 +203,12 @@ function detect(root) {
   if (projects.length) info(`子工程           ${projects.join(', ')}`);
   if (exists(path.join(root, 'doc'))) info(`doc/ 共享资料    存在`);
 
+  const kind = classify(root, detectMode(root));
+  info(`类型建议 · ${kind}`);
+  if (verbose) info(repository(root).detail || '无独立 Git 记录');
   head('建议');
   if (agents === null) {
-    ok('新工程 → init（多工程工作区加 --mode workspace）');
+    info(`按工程类型决定接入范围 · ${kind}`);
   } else if (m?.agentsMdMode === 'created') {
     ok('已接入 → verify 检查现有路由与受管文件');
   } else if (hasMarker) {
@@ -202,16 +216,10 @@ function detect(root) {
   } else if (agents.includes(BEGIN) || agents.includes(END)) {
     warn('marker 残缺 → 先人工修好，再 adopt（脚本不猜边界）');
   } else {
-    ok('旧工程 → 先 audit 盘点，再 migrate 重构，最后 adopt');
+    ok('旧工程 → 先 audit 盘点，按需 adopt');
     info('   node <skill>/scripts/migrate.mjs audit <目录>');
   }
-  if (m && Object.keys(m.files || {}).length) {
-    const drift = Object.entries(m.files).filter(([rel, h]) => {
-      const p = path.join(root, rel);
-      return !exists(p) || sha256(fs.readFileSync(p)) !== h;
-    });
-    if (drift.length) warn(`与 manifest 不一致：${drift.map(([r]) => r).join(', ')}`);
-  }
+  if (m) reportChanges(root, m, info);
   return 0;
 }
 
@@ -360,12 +368,12 @@ function install(root, { mode, name, claudeBridge, force, dryRun }) {
   head(`完成：写入 ${writes}，跳过 ${skips}`);
   if (writes && !dryRun) {
     if (mode === 'workspace') {
-      info('下一步：在 projects/ 下建工程目录，对每个工程跑 init（工程级）');
+      info('下一步：核对直接下级工程的职责、入口与接入范围');
       info('然后填 agent/index.md 的工程表与 agent/context/requirements.md');
     } else {
-      info('下一步：填 agent/context/*.md 的「事实源」指针（只写路径，不搬正文）');
+      info('下一步：据 README、CI 和脚本补齐 AGENTS.md 的工作目录、构建、最小验证和边界，旧工程可引用已有说明');
     }
-    info('然后跑 verify 校验预算、marker 与归档索引');
+    info('填写适用事实卡与 plan.md，记录验证结果和未覆盖项，再跑 verify 复核入口、路由与结构');
   }
   return 0;
 }
@@ -471,33 +479,23 @@ ${body || '（待补充：具体约束、判定标准）'}
   return 0;
 }
 
-function verify(root) {
-  head(`verify · ${root}`);
-  if (!exists(root)) {
-    bad(`目录不存在：${root}`);
-    return 1;
-  }
-  let errs = 0;
-  let warns = 0;
+function verify(root, data, verbose, output) {
+  const { ok, info, warn, bad } = output;
   const m = loadManifest(root);
 
   const agents = readIf(path.join(root, 'AGENTS.md'));
   if (agents === null) {
     bad('AGENTS.md 缺失');
-    errs++;
   } else {
     const range = markerRange(agents);
     if (range.mode === 'broken') {
       bad('marker 残缺、重复或顺序错误');
-      errs++;
     } else if (range.mode === 'absent') {
       if (m?.agentsMdMode === 'created') ok(`AGENTS.md ${lineCount(agents)} 行（本工具创建，无需 marker）`);
       else if (m?.agentsMdMode === 'marker') {
         bad('manifest 记录的 marker 区块缺失');
-        errs++;
       } else {
         warn('未注入 marker 区块（adopt 未执行？）');
-        warns++;
       }
     } else {
       ok(`marker 成对 · AGENTS.md ${lineCount(agents)} 行`);
@@ -505,46 +503,44 @@ function verify(root) {
     /** 旧版 init 会把模板再叠一层 marker，这里兜底识别 */
     if (range.mode === 'present' && /每次会话先做三件事/.test(agents)) {
       warn('AGENTS.md 既有完整路由模板又叠加了 marker 区块（疑似重复生成）：两份保留一份即可');
-      warns++;
     }
     if (m && m.agentsMdMode === 'created' && lineCount(agents) > BUDGET.AGENTS_MD) {
       warn(`AGENTS.md ${lineCount(agents)} 行 > ${BUDGET.AGENTS_MD} 行路由预算：把细条目移进 agent/index.md`);
-      warns++;
     }
   }
 
-  const spec = MODES[m && m.mode ? m.mode : 'project'];
+  const mode = detectMode(root);
+  if (!Object.hasOwn(MODES, mode) || (!m && exists(path.join(root, MANIFEST)))) {
+    bad('manifest 内容或模式无效');
+    return;
+  }
+  const spec = MODES[mode];
   const plan = [{ src: spec.index, dest: 'agent/index.md' }, ...spec.files];
   for (const f of plan) {
     const abs = path.join(root, f.dest);
     const text = readIf(abs);
     if (text === null) {
       bad(`缺失 ${f.dest}`);
-      errs++;
       continue;
     }
     const n = lineCount(text);
     const cap = BUDGET[f.dest] || BUDGET.DEFAULT;
     if (n > cap) {
       bad(`${f.dest} ${n} 行 > ${cap} 行预算`);
-      errs++;
     }
     if (FACT_CARDS.some((c) => f.dest === `agent/context/${c}.md`)) {
       if (!text.includes('## 事实源')) {
         bad(`${f.dest} 缺少「## 事实源」段`);
-        errs++;
       } else {
         const src = text.split('## 事实源')[1].split('##')[0];
         const refs = [...src.matchAll(/`([^`]+)`/g)].map((match) => match[1].trim());
-        if (!refs.length) {
+        if (!refs.length && !/^\s*(?:-\s*)?(?:不适用[。:：， ]+\S+|.*无独立(?:硬件|软件)依赖)/m.test(src)) {
           bad(`${f.dest} 的「事实源」没有可点击路径`);
-          errs++;
         } else {
           for (const ref of refs) {
-            if (/[（()<>?*]|^https?:\/\//i.test(ref) || !ref.includes('/')) continue;
+            if (/[（()<>?*]|^https?:\/\//i.test(ref) || (!ref.includes('/') && !ref.includes('.'))) continue;
             if (!exists(path.join(root, ref))) {
               warn(`${f.dest} 的事实源路径不存在：${ref}`);
-              warns++;
             }
           }
         }
@@ -553,7 +549,6 @@ function verify(root) {
     if (CONTEXT.some((c) => f.dest === `agent/context/${c}.md`)) {
       if (!/^---\r?\n[\s\S]*?status:/.test(text)) {
         warn(`${f.dest} 缺 status frontmatter（归档判定会退化）`);
-        warns++;
       }
     }
   }
@@ -570,7 +565,6 @@ function verify(root) {
       const n = lineCount(readIf(path.join(root, rel)) || '');
       if (n > BUDGET.DEFAULT) {
         bad(`${rel} ${n} 行 > ${BUDGET.DEFAULT} 行预算`);
-        errs++;
       }
     }
   }
@@ -585,7 +579,6 @@ function verify(root) {
       seenRefs.add(ref);
       if (!exists(path.join(root, ref))) {
         bad(`agent/index.md 存在断链：${ref}`);
-        errs++;
       }
     }
   }
@@ -609,57 +602,29 @@ function verify(root) {
       const status = statusMatch?.[1] || 'active';
       if (validMatch && ['active', 'resolved'].includes(status) && validMatch[1] < now) {
         warn(`${path.relative(root, abs).replaceAll('\\', '/')} 已过 valid_until（${validMatch[1]}），请复核或归档`);
-        warns++;
       }
     }
   };
   walkContext(path.join(root, 'agent', 'context'));
 
   const arch = readIf(path.join(root, 'agent/context/archive/ARCHIVE_INDEX.md'));
-  if (arch === null) {
-    bad('缺 agent/context/archive/ARCHIVE_INDEX.md（防重做索引）');
-    errs++;
-  } else if (!arch.includes('| 主题')) {
+  if (arch !== null && !arch.includes('| 主题')) {
     warn('ARCHIVE_INDEX.md 没有表格，防重做检索会失效');
-    warns++;
-  }
-  const research = readIf(path.join(root, 'agent/context/research/RESEARCH_INDEX.md'));
-  if (research === null) {
-    bad('缺 agent/context/research/RESEARCH_INDEX.md（调研索引）');
-    errs++;
   }
   const pb = path.join(root, 'agent/playbooks');
   if (!exists(pb)) {
     bad('缺 agent/playbooks/（阶段流程）');
-    errs++;
   }
 
   if (!m) {
     warn('无 manifest：无法校验归因与回滚');
-    warns++;
-  } else {
-    const drift = Object.entries(m.files || {}).filter(([rel, h]) => {
-      const p = path.join(root, rel);
-      return !exists(p) || sha256(fs.readFileSync(p)) !== h;
-    });
-    if (drift.length) {
-      warn(`被手工改过（uninstall 将保留）：${drift.map(([r]) => r).join(', ')}`);
-      warns++;
-    } else {
-      ok(`manifest 一致 · ${Object.keys(m.files).length} 个受管文件`);
-    }
-  }
+  } else reportChanges(root, m, info);
 
-  const cmap = path.join(root, 'doc', 'CODE_MAP_INDEX.md');
-  if (!exists(cmap)) {
-    warn('无代码地图（doc/CODE_MAP_INDEX.md）→ 需要时用 code-map skill 生成');
-    warns++;
-  } else {
-    ok('代码地图已就位');
-  }
-
-  head(errs ? `失败：${errs} 个错误，${warns} 个警告` : `通过：0 个错误，${warns} 个警告`);
-  return errs ? 1 : 0;
+  checkRoutes(root, data, warn, bad);
+  const requiredMap = contentChecks(root, warn, info, verbose);
+  if (exists(path.join(root, 'doc/CODE_MAP_INDEX.md'))) ok('代码地图已就位');
+  else if (requiredMap) warn('明确引用的代码地图缺失：doc/CODE_MAP_INDEX.md');
+  else if (classify(root, detectMode(root)).includes('project')) info('可选代码地图未生成');
 }
 
 function uninstall(root, { dryRun }) {
@@ -722,22 +687,95 @@ function uninstall(root, { dryRun }) {
 }
 
 // ---------------------------------------------------------------- entry
+function inspect(root, cmd, recursive, verbose) {
+  if (!fs.statSync(root, { throwIfNoEntry: false })?.isDirectory()) {
+    bad(`目录不存在：${root}`);
+    return 1;
+  }
+  if (!recursive && cmd === 'detect') return detect(root, verbose);
+  const counts = { 已接入: 0, 未接入: 0, 文档仓: 0, 骨架: 0, 未初始化: 0, 内容待补充: 0, 错误: 0, 警告: 0 };
+  const remotes = new Map();
+  const seen = new Set();
+  function visit(dir, pin) {
+    const real = fs.realpathSync(dir);
+    if (seen.has(real)) return;
+    seen.add(real);
+    const rel = path.relative(root, dir).replaceAll('\\', '/') || '.';
+    const kind = classify(dir, detectMode(dir));
+    const managed = exists(path.join(dir, MANIFEST)) || exists(path.join(dir, 'agent/index.md')) || markerRange(readIf(path.join(dir, 'AGENTS.md')) || '').mode !== 'absent';
+    const category = managed ? '已接入' : kind.startsWith('文档仓') ? '文档仓' : kind.startsWith('骨架') ? '骨架' : '未接入';
+    counts[category]++;
+    const data = inventory(dir);
+    const repo = recursive || verbose ? repository(dir) : {};
+    if (repo.remote && repo.head) {
+      if (!remotes.has(repo.remote)) remotes.set(repo.remote, []);
+      remotes.get(repo.remote).push({ rel, head: repo.head });
+    }
+    const warnings = [];
+    const errors = [];
+    const details = [];
+    const detail = text => details.push(text);
+    const output = { info: detail, ok: detail, warn: text => warnings.push(text), bad: text => errors.push(text) };
+    if (cmd === 'verify' && (managed || !recursive)) verify(dir, data, verbose, output);
+    if (pin && pin !== repo.head) warnings.push(`子模块版本偏移 · 父仓记录 ${pin} · HEAD ${repo.head || '未知'}`);
+    counts.错误 += errors.length;
+    counts.警告 += warnings.length;
+    if (warnings.some(text => text.includes('尚未填写'))) counts.内容待补充++;
+    const status = errors.length ? 'ERROR' : warnings.length ? 'WARN' : cmd === 'verify' && managed ? 'PASS' : category;
+    if (recursive) info(`${rel} · ${status} · ${kind}`);
+    else head(`verify · ${dir}`);
+    if (repo.detail) info(`${repo.detail}${pin ? ` · 父仓记录 ${pin}` : ''}`);
+    if (verbose || !recursive) details.forEach(info);
+    errors.forEach(bad);
+    warnings.forEach(warn);
+    if (!recursive) head(`${errors.length ? '失败' : '通过'}：${errors.length} 个错误，${warnings.length} 个警告`);
+    for (const pending of data.pending) {
+      info(`子模块未初始化 · ${path.posix.join(rel, pending)}`);
+      counts.未初始化++;
+    }
+    if (recursive) for (const child of data.direct) visit(path.join(dir, child), data.pins.get(child));
+  }
+  visit(root);
+  for (const mounts of remotes.values()) {
+    if (mounts.length < 2) continue;
+    head(new Set(mounts.map(item => item.head)).size > 1 ? '公共仓库存在不同版本，请复核依赖' : '公共仓库重复挂载');
+    for (const mount of mounts) info(`${mount.rel} · ${mount.head}`);
+  }
+  if (recursive) head(`汇总 · ${Object.entries(counts).map(([key, n]) => `${key} ${n}`).join(' · ')}`);
+  return counts.错误 ? 1 : 0;
+}
+
 function main(argv) {
   const cmd = argv[2];
-  const flags = new Set(argv.filter((a) => a.startsWith('--')));
-  const val = (name) => {
-    const i = argv.indexOf(name);
-    return i !== -1 ? argv[i + 1] : null;
-  };
-  const pos = [];
+  const installFlags = ['--mode', '--name', '--claude-bridge', '--force', '--dry-run'];
+  const inspectFlags = ['--recursive', '--verbose'];
+  const allowed = new Map([
+    ['init', installFlags], ['adopt', installFlags], ['detect', inspectFlags], ['verify', inspectFlags],
+    ['extend', ['--title', '--body', '--slug', '--dry-run']], ['uninstall', ['--dry-run']],
+  ]);
+  const flags = new Map();
+  const val = name => flags.get(name);
+  let target;
   for (let i = 3; i < argv.length; i++) {
-    if (argv[i].startsWith('--')) {
-      if (['--name', '--title', '--body', '--slug', '--mode'].includes(argv[i])) i++;
+    const arg = argv[i];
+    if (!arg.startsWith('-') && !target && arg.trim()) {
+      target = arg;
       continue;
     }
-    pos.push(argv[i]);
+    if (!allowed.get(cmd)?.includes(arg) || flags.has(arg)) {
+      bad(`${cmd} 不支持或重复的参数：${arg}`);
+      return 2;
+    }
+    if (['--name', '--title', '--body', '--slug', '--mode'].includes(arg)) {
+      const value = argv[++i];
+      if (!value?.trim() || value.startsWith('--') || (arg === '--mode' && !Object.hasOwn(MODES, value))) {
+        bad(`${arg} 缺少有效参数值`);
+        return 2;
+      }
+      flags.set(arg, value);
+    } else flags.set(arg, true);
   }
-  const root = path.resolve(pos[0] || '.');
+  const root = path.resolve(target || '.');
   const opts = {
     name: val('--name'),
     title: val('--title'),
@@ -751,30 +789,31 @@ function main(argv) {
 
   switch (cmd) {
     case 'detect':
-      return detect(root);
+    case 'verify':
+      return inspect(root, cmd, flags.has('--recursive'), flags.has('--verbose'));
     case 'init':
     case 'adopt':
       return install(root, opts);
     case 'extend':
       return extend(root, opts);
-    case 'verify':
-      return verify(root);
     case 'uninstall':
       return uninstall(root, opts);
     default:
       console.log(`agent-scaffold v${KIT_VERSION}
 
 用法：
-  node scaffold.mjs detect    <目录>
+  node scaffold.mjs detect    <目录> [--recursive] [--verbose]
   node scaffold.mjs init      <目录> [--mode project|workspace] [--name 名称] [--claude-bridge] [--force] [--dry-run]
   node scaffold.mjs adopt     <目录> [--mode project|workspace] [--name 名称] [--claude-bridge] [--force] [--dry-run]
   node scaffold.mjs extend    <目录> --title "..." [--body "..."] [--slug x] [--dry-run]
-  node scaffold.mjs verify    <目录>
+  node scaffold.mjs verify    <目录> [--recursive] [--verbose]
   node scaffold.mjs uninstall <目录> [--dry-run]
 
   init            新工程：全量生成
   adopt           旧工程：既有 AGENTS.md 只注入 marker 区块，其余零改动
   extend          新建规则分片，在 agent/index.md 登记、记录决策并同步 manifest；根路由保持原样
+  --recursive     只读逐层检查工程、子模块和父级路由
+  --verbose       展开检查详情和版本信息
   --mode          project（默认，单工程）| workspace（doc/ + projects/ 多工程工作区）
   --claude-bridge 生成极简 CLAUDE.md（@AGENTS.md），兼容 Claude Code 与 AGENTS.md 共用真相源
   --force         覆盖 agent/ 下已存在文件（先备份 .bak）
@@ -785,4 +824,4 @@ function main(argv) {
   }
 }
 
-process.exit(main(process.argv));
+process.exitCode = main(process.argv);
