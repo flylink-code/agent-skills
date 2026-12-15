@@ -1,5 +1,9 @@
 # 更新记录
 
+## [0.5.0] - 未发布
+
+- manifest 新增 skillVersion 与 templateHashes；新增只读 upgrade --check（支持 --recursive）：对比技能版本、marker 与模板基线，区分可安全更新、需人工合并、缺文件；兼容仅有 kitVersion 的旧 manifest。
+
 ## [0.4.0] - 2026-12-15
 
 - 增加可选的只读发布检查：核对根目录 dist、版本、SHA-256 和联合 ZIP，支持工程验签回调。

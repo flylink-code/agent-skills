@@ -3,12 +3,21 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const cli = fileURLToPath(new URL('../scripts/scaffold.mjs', import.meta.url));
+const skillMd = fileURLToPath(new URL('../SKILL.md', import.meta.url));
+const templates = fileURLToPath(new URL('../templates', import.meta.url));
 const begin = '<!-- agent-kit:begin -->';
 const end = '<!-- agent-kit:end -->';
+const hash = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+const skillVersion = () => fs.readFileSync(skillMd, 'utf8').match(/^\s+version:\s*"([^"]+)"/m)[1];
+const snapshot = (root) => fs.readdirSync(root, { recursive: true })
+  .filter((rel) => fs.statSync(path.join(root, rel)).isFile())
+  .sort()
+  .map((rel) => [rel, fs.readFileSync(path.join(root, rel)).toString('base64')]);
 function project(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'scaffold-test-'));
   t.after(() => {
@@ -117,6 +126,88 @@ test('forced refresh keeps each manual backup after uninstall', (t) => {
   run('uninstall');
   assert.equal(fs.readFileSync(rule + '.bak', 'utf8'), 'first edit');
   assert.equal(fs.readFileSync(rule + '.bak.1', 'utf8'), 'second edit');
+});
+
+test('manifest records skill version and template baseline', (t) => {
+  const { run, at } = project(t);
+  run('init');
+  const manifest = JSON.parse(fs.readFileSync(at('agent/.manifest.json'), 'utf8'));
+  assert.equal(manifest.skillVersion, skillVersion());
+  assert.equal(typeof manifest.kitVersion, 'string');
+  assert.equal(manifest.templateHashes['AGENTS.md'], hash(path.join(templates, 'AGENTS.template.md')));
+  assert.equal(manifest.templateHashes['agent/rules/10-code.md'], hash(path.join(templates, 'rules/10-code.md')));
+});
+
+test('upgrade --check reports fresh install as current without writing', (t) => {
+  const { root, run } = project(t);
+  run('init');
+  const before = snapshot(root);
+  const out = run('upgrade', ['--check']);
+  assert.match(out, /技能版本一致/);
+  assert.match(out, /已是最新 · skill /);
+  assert.deepEqual(snapshot(root), before);
+});
+
+test('upgrade --check separates outdated skill, safe template updates and local customization', (t) => {
+  const { root, run, at } = project(t);
+  run('init');
+  const manifestPath = at('agent/.manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  manifest.skillVersion = '0.1.0';
+  manifest.kitVersion = '2.0.0';
+  manifest.templateHashes['agent/rules/10-code.md'] = 'old-template-hash';
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+  const before = snapshot(root);
+  const out = run('upgrade', ['--check']);
+  assert.match(out, /技能可升级 · 0\.1\.0 → /);
+  assert.match(out, /模板已更新，工程文件未改 · agent\/rules\/10-code\.md（可安全更新/);
+  assert.deepEqual(snapshot(root), before);
+  fs.appendFileSync(at('agent/rules/10-code.md'), '\nlocal rule\n');
+  const custom = run('upgrade', ['--check']);
+  assert.match(custom, /模板已更新，工程已定制 · agent\/rules\/10-code\.md（需人工合并）/);
+});
+
+test('upgrade --check reports outdated marker blocks for adopted projects', (t) => {
+  const { run, at } = project(t);
+  fs.writeFileSync(at('AGENTS.md'), '# Existing project\n');
+  run('adopt');
+  const manifest = JSON.parse(fs.readFileSync(at('agent/.manifest.json'), 'utf8'));
+  assert.equal(manifest.agentsMdMode, 'marker');
+  assert.equal(manifest.templateHashes['AGENTS.md'], undefined);
+  fs.writeFileSync(at('AGENTS.md'), fs.readFileSync(at('AGENTS.md'), 'utf8').replace('## Agent 主路由（agent-kit）', '## 旧版路由'));
+  const out = run('upgrade', ['--check']);
+  assert.match(out, /AGENTS\.md marker 区块有更新/);
+  run('adopt');
+  assert.doesNotMatch(run('upgrade', ['--check']), /marker 区块有更新/);
+});
+
+test('upgrade --check explains legacy manifests that only contain kitVersion', (t) => {
+  const { run, at } = project(t);
+  run('init');
+  const manifestPath = at('agent/.manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  delete manifest.skillVersion;
+  delete manifest.templateHashes;
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+  const out = run('upgrade', ['--check']);
+  assert.match(out, /缺技能版本/);
+  assert.match(out, /kitVersion .* 是生成体系版本，不等于技能版本/);
+  assert.match(out, /缺模板基线/);
+  assert.doesNotMatch(out, /已是最新/);
+});
+
+test('upgrade --check --recursive finds outdated child projects', (t) => {
+  const { run, at } = project(t);
+  run('init', ['--mode', 'workspace']);
+  const init = spawnSync(process.execPath, [cli, 'init', at('projects/child')], { encoding: 'utf8' });
+  assert.equal(init.status, 0, init.stderr);
+  const childManifest = at('projects/child/agent/.manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(childManifest, 'utf8'));
+  manifest.skillVersion = '0.1.0';
+  fs.writeFileSync(childManifest, JSON.stringify(manifest, null, 2) + '\n');
+  const out = run('upgrade', ['--check', '--recursive']);
+  assert.match(out, /projects\/child · WARN/);
+  assert.match(out, /技能可升级 · 0\.1\.0 → /);
 });
 
 test('verify and uninstall reject ambiguous boundaries before removing any files', (t) => {
@@ -230,6 +321,8 @@ test('invalid options fail before writing', t => {
   const { run, root } = project(t);
   for (const args of [['--recursive'], ['--mode', 'unknown'], ['--name'], ['--mode', '--force'], ['extra']]) run('init', args, 2);
   run('verify', ['--recurisve'], 2);
+  run('upgrade', [], 2);
+  run('upgrade', ['--dry-run'], 2);
   assert.deepEqual(fs.readdirSync(root), []);
 });
 

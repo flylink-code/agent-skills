@@ -2,10 +2,10 @@
 name: agent-scaffold
 description: >-
   Set up or maintain AGENTS.md and agent/ for projects and multi-project workspaces.
-  适用于新旧工程接入 Agent、整理规则与交接资料、配置多工程隔离，递归检查嵌套子模块、复核已有工程进度、检查发布归档或扩展规则。
+  适用于新旧工程接入 Agent、整理规则与交接资料、配置多工程隔离，递归检查嵌套子模块、复核已有工程进度、检查已接入工程是否落后于本地技能版本、检查发布归档或扩展规则。
   普通开发、排查或查阅现有规则不需要重新接入。
 metadata:
-  version: "0.4.0"
+  version: "0.5.0"
 ---
 
 # Agent 文件体系：全流程知识与接入
@@ -21,7 +21,7 @@ metadata:
 | 新建或接入 | 按下方接入流程选择 `init` 或 `adopt`。仅接入不要求迁移旧文档 |
 | 调整已有规则 | 定位原规则和引用它的手册，修改原条目，不新增重复约束；行为边界见 `agent/rules/00-global.md` |
 | 新增独立规则 | 直接看末尾的 `extend`，补全规则后 `verify` |
-| 升级已接入工程 | 先 `verify`，按「验收与回滚」比对模板，不用 `--force` 批量覆盖 |
+| 升级或检查已接入工程 | 先 `upgrade <目录> --check [--recursive]`（只读）看版本与模板基线差异，再 `verify` 并比对模板；不用 `--force` 批量覆盖 |
 
 发布归档检查或接入工程验签时读 [发布检查](references/release.md)，按工程约定执行；普通 `verify` 不校验交付物。
 
@@ -36,6 +36,7 @@ node <skill>/scripts/scaffold.mjs verify <单个工程> --verbose
 - 检查各级工程时，按 `.gitmodules`、索引、独立仓库与常见工程目录逐层发现。默认跳过依赖、第三方、构建目录和符号链接。非标准目录可在父级 `agent/index.md` 登记相对入口。每级维护直接下级，未初始化的模块单列。
 - `detect` 提供类型建议。持续开发的软件、硬件、固件、公共库和部署服务用 project，聚合工作区用 workspace。测试和示例按维护需求判断，文档仓沿用索引，空骨架可暂缓。结合实际资料修正分类。
 - `verify` 汇总已接入工程的结构和内容问题。按挂载位置核对相同 origin 的各版本，区分父仓索引与实际 HEAD 偏移、不同产品的版本选择。保留各工程的版本约定。
+- `upgrade --check` 对比工程 manifest 的 `skillVersion`、`kitVersion` 与本技能的 `metadata.version`、模板哈希。模板变化按工程文件是否被定制分为「可安全更新」「需人工合并」「缺文件可补建」；adopt 接入的工程另查 marker 区块是否过期。只读，不写文件。旧 manifest 只有 `kitVersion` 时明确提示它是生成体系版本、不等于技能版本，且缺模板基线。
 - 用户问配置是否完整、进度是否滞后时，先检查入口和路由，再用 `--verbose` 查看日期、最近验证和 Git 信息。对照 README、CI、构建与测试脚本、实现、日志和授权范围内的上级联调记录，逐条核对已完成待办、过期结论和版本覆盖。日期或文件存在只能提供线索。按结构错误、优先补充、可暂缓列出文件、现状、证据和建议。
 - 补齐时仅编辑授权范围内的缺口，再运行 `verify`。更新进度时核对实际变更、验收条件和证据，按变化更新对应卡片。
 
@@ -75,7 +76,7 @@ agent/
     requirements.md  hardware.md  software.md  plan.md  decisions.md
     research/RESEARCH_INDEX.md
     archive/ARCHIVE_INDEX.md  archive/_TEMPLATE.md
-  .manifest.json              # 写入记录，供 verify / uninstall
+  .manifest.json              # 技能版本、模板基线、受管文件哈希，供 verify / upgrade / uninstall
 ```
 
 工作区模式（`--mode workspace`）把 `AGENTS.md` 换成工作区路由（工程清单在 `agent/index.md`），
@@ -164,11 +165,10 @@ node <skill>/scripts/scaffold.mjs uninstall <目录> --dry-run
 
 `verify` 检查 marker 的数量与顺序、全部规则/手册（含 `extend` 新增）的行数预算、`agent/index.md` 路由断链、事实卡「事实源」路径格式与存在性、归档与调研索引，以及 `valid_until` 过期条目。
 必需文件缺失、marker 异常或路由断链返回 1，非法参数返回 2。模板残留、事实源失效、缺 `status`、过期或明确依赖的地图缺失给出警告。正常定制和普通工程的可选代码地图列为信息。
-接入验收逐项核对结构、实际入口、适用事实卡、命令依据和已执行与未覆盖的验证。处理占位警告，资料缺口逐项标明原因和待补内容，保留未完成状态。
-`uninstall` 只删 manifest 记录且 hash 未变的文件，只剥 marker 区块；手工改过的保留并报告。
+接入验收逐项核对结构、实际入口、适用事实卡、命令依据和已执行与未覆盖的验证。处理占位警告，资料缺口逐项标明原因和待补内容，保留未完成状态。`uninstall` 只删 manifest 记录且 hash 未变的文件，只剥 marker 区块；手工改过的保留并报告。
 工程验收另做一次：让干净会话从根入口领取一个有已知判据的小任务，找到并运行对应最小验证。记录命令、结果、未覆盖项。缺设备时标「待上板」。验收失败就改误导它的入口或命令，再试同一任务。
 
-旧工程升级时先运行 `verify`。在临时空目录用相同模式生成新版，对照差异合并需要的入口、规则和交接字段，保留原有工程命令、事实和进度。
+旧工程升级时先运行 `upgrade <目录> --check` 看版本与模板差异，再运行 `verify`。在临时空目录用相同模式生成新版，对照差异合并需要的入口、规则和交接字段，保留原有工程命令、事实和进度；只补新模板不覆盖定制文件，不用 `--force` 批量覆盖。
 
 ## 把用户的新想法固化进体系
 

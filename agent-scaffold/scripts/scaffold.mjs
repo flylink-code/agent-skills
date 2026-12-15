@@ -7,6 +7,7 @@
  *   node scaffold.mjs adopt     <目录> [--mode project|workspace] [--name 名称] [--claude-bridge] [--force] [--dry-run]
  *   node scaffold.mjs extend    <目录> --title "..." [--body "..."] [--slug x] [--dry-run]
  *   node scaffold.mjs verify    <目录> [--recursive] [--verbose]
+ *   node scaffold.mjs upgrade   <目录> --check [--recursive] [--verbose]
  *   node scaffold.mjs uninstall <目录> [--dry-run]
  *
  * 纯 Node，无依赖。adopt 对既有 AGENTS.md 只做 marker 区块注入，区块外零改动。
@@ -21,6 +22,16 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TEMPLATES = path.resolve(HERE, '..', 'templates');
 const KIT_VERSION = '2.1.0';
+const SKILL_VERSION = (() => {
+  try {
+    const text = fs.readFileSync(path.resolve(HERE, '..', 'SKILL.md'), 'utf8');
+    const frontmatter = text.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] || '';
+    const metadata = frontmatter.match(/^metadata:\s*\r?\n((?:[ \t]+.*\r?\n?)*)/m)?.[1] || '';
+    return metadata.match(/^\s+version:\s*["']?([^"'\s]+)["']?/m)?.[1] || 'unknown';
+  } catch {
+    return 'unknown';
+  }
+})();
 
 const BEGIN = '<!-- agent-kit:begin -->';
 const END = '<!-- agent-kit:end -->';
@@ -79,6 +90,40 @@ function today() {
   const d = new Date();
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function parseSemver(value) {
+  const match = String(value || '').match(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
+  if (!match) return null;
+  return { core: [Number(match[1]), Number(match[2]), Number(match[3])], pre: match[4] ? match[4].split('.') : [] };
+}
+
+function compareSemver(a, b) {
+  const left = parseSemver(a);
+  const right = parseSemver(b);
+  if (!left || !right) return null;
+  for (let i = 0; i < 3; i++) {
+    if (left.core[i] !== right.core[i]) return left.core[i] < right.core[i] ? -1 : 1;
+  }
+  if (!left.pre.length && !right.pre.length) return 0;
+  if (!left.pre.length) return 1;
+  if (!right.pre.length) return -1;
+  for (let i = 0; i < Math.max(left.pre.length, right.pre.length); i++) {
+    const x = left.pre[i];
+    const y = right.pre[i];
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    const xn = /^\d+$/.test(x);
+    const yn = /^\d+$/.test(y);
+    if (xn && yn) {
+      if (Number(x) !== Number(y)) return Number(x) < Number(y) ? -1 : 1;
+    } else if (xn !== yn) {
+      return xn ? -1 : 1;
+    } else if (x !== y) {
+      return x < y ? -1 : 1;
+    }
+  }
+  return 0;
 }
 
 function markerBlock(mode) {
@@ -198,7 +243,7 @@ function detect(root, verbose) {
   info(`AGENTS.md        ${agents !== null ? `存在 · ${lineCount(agents)} 行` : '不存在'}`);
   info(`kit marker       ${hasMarker ? '已注入' : marker === 'broken' ? '异常' : '无'}`);
   info(`agent/ 目录      ${exists(path.join(root, 'agent')) ? '存在' : '不存在'}`);
-  info(`manifest         ${m ? `v${m.kitVersion} · ${m.mode || 'project'} · ${Object.keys(m.files || {}).length} 个受管文件` : '无'}`);
+  info(`manifest         ${m ? `skill ${m.skillVersion || '未记录'} · kit ${m.kitVersion || '未记录'} · ${m.mode || 'project'} · ${Object.keys(m.files || {}).length} 个受管文件` : '无'}`);
   info(`代码地图         ${exists(cmap) ? 'doc/CODE_MAP_INDEX.md 已生成' : '未生成'}`);
   if (projects.length) info(`子工程           ${projects.join(', ')}`);
   if (exists(path.join(root, 'doc'))) info(`doc/ 共享资料    存在`);
@@ -242,13 +287,16 @@ function install(root, { mode, name, claudeBridge, force, dryRun }) {
   const projName = name || path.basename(path.resolve(root));
   const manifest = loadManifest(root) || {
     kitVersion: KIT_VERSION,
+    skillVersion: SKILL_VERSION,
     mode,
     projectName: projName,
     createdAt: today(),
     agentsMdMode: null,
     files: {},
+    templateHashes: {},
   };
   manifest.kitVersion = KIT_VERSION;
+  manifest.skillVersion = SKILL_VERSION;
   manifest.mode = mode;
   manifest.projectName = manifest.projectName || projName;
 
@@ -263,7 +311,13 @@ function install(root, { mode, name, claudeBridge, force, dryRun }) {
       bad(`模板缺失：${f.src || f.tpl}`);
       continue;
     }
-    const tpl = fs.readFileSync(tplAbs, 'utf8');
+    const tplBytes = fs.readFileSync(tplAbs);
+    const tpl = tplBytes.toString('utf8');
+    const tplHash = sha256(tplBytes);
+    const markTemplate = (dest) => {
+      if (!manifest.templateHashes || typeof manifest.templateHashes !== 'object') manifest.templateHashes = {};
+      manifest.templateHashes[dest] = tplHash;
+    };
 
     if (f.special === 'agents') {
       const bytes = exists(destAbs) ? fs.readFileSync(destAbs) : null;
@@ -281,6 +335,7 @@ function install(root, { mode, name, claudeBridge, force, dryRun }) {
         }
         manifest.agentsMdMode = 'created';
         manifest.files[f.dest] = sha256(Buffer.from(body));
+        markTemplate(f.dest);
         ok(`创建 ${f.dest}（${lineCount(body)} 行）`);
         writes++;
       } else if (createdByUs) {
@@ -297,6 +352,7 @@ function install(root, { mode, name, claudeBridge, force, dryRun }) {
         if (!dryRun) fs.writeFileSync(destAbs, body, 'utf8');
         manifest.agentsMdMode = 'created';
         manifest.files[f.dest] = sha256(Buffer.from(body));
+        markTemplate(f.dest);
         ok(`按模板刷新 ${f.dest}（${lineCount(cur)} → ${lineCount(body)} 行）`);
         writes++;
       } else {
@@ -337,6 +393,7 @@ function install(root, { mode, name, claudeBridge, force, dryRun }) {
       fs.writeFileSync(destAbs, body, 'utf8');
     }
     manifest.files[f.dest] = sha256(Buffer.from(body));
+    markTemplate(f.dest);
     ok(`${cur === null ? '创建' : '覆盖'} ${f.dest}（${lineCount(body)} 行）`);
     writes++;
   }
@@ -627,6 +684,121 @@ function verify(root, data, verbose, output) {
   else if (classify(root, detectMode(root)).includes('project')) info('可选代码地图未生成');
 }
 
+function upgradeCheck(root, verbose, output) {
+  const { ok, info, warn, bad } = output;
+  const manifestPath = path.join(root, MANIFEST);
+  const manifest = loadManifest(root);
+  if (exists(manifestPath) && !manifest) {
+    bad('manifest 无法解析，无法检查技能版本与模板基线');
+    return;
+  }
+  if (!manifest) {
+    warn('无 manifest，无法检查技能版本与模板基线');
+    return;
+  }
+
+  const installedSkill = manifest.skillVersion;
+  const installedKit = manifest.kitVersion;
+  const comparison = installedSkill ? compareSemver(installedSkill, SKILL_VERSION) : null;
+  if (!installedSkill) {
+    warn(`manifest 缺技能版本（仅有 kitVersion ${installedKit || '未记录'}；kitVersion 是生成体系版本，不等于技能版本）`);
+  } else if (comparison === null) {
+    warn(`manifest 技能版本不可比较：${installedSkill}（本地 ${SKILL_VERSION}）`);
+  } else if (comparison < 0) {
+    warn(`技能可升级 · ${installedSkill} → ${SKILL_VERSION}（生成体系 ${installedKit || '未记录'} → ${KIT_VERSION}）`);
+  } else if (comparison > 0) {
+    warn(`工程由更新版技能接入 · ${installedSkill} > 本地 ${SKILL_VERSION}，请先更新本地技能`);
+  } else {
+    info(`技能版本一致 · ${SKILL_VERSION}`);
+  }
+  if (comparison !== 0 && installedKit && installedKit !== KIT_VERSION) {
+    info(`生成体系版本 ${installedKit} → ${KIT_VERSION}`);
+  }
+
+  const mode = detectMode(root);
+  const spec = MODES[mode];
+  if (!spec) {
+    bad(`未知模式：${mode}`);
+    return;
+  }
+
+  let markerOutdated = false;
+  if (manifest.agentsMdMode !== 'created') {
+    const agents = readIf(path.join(root, 'AGENTS.md')) || '';
+    const range = markerRange(agents);
+    if (range.mode === 'present') {
+      if (agents.slice(range.start, range.after).replaceAll('\r\n', '\n') === markerBlock(mode)) info('AGENTS.md marker 区块与当前版本一致');
+      else {
+        markerOutdated = true;
+        warn('AGENTS.md marker 区块有更新 · 执行 adopt 可安全替换（区块外不改）');
+      }
+    }
+  }
+
+  const baseline = manifest.templateHashes && typeof manifest.templateHashes === 'object' && Object.keys(manifest.templateHashes).length
+    ? manifest.templateHashes
+    : null;
+  if (!baseline) {
+    warn('manifest 缺模板基线 templateHashes，无法判断模板变化；人工核对后可用当前版本 init/adopt 或 --force 重建基线');
+    return;
+  }
+
+  const plan = [{ src: spec.agents, dest: 'AGENTS.md' }, { src: spec.index, dest: 'agent/index.md' }, ...spec.files];
+  let templateChanges = 0;
+  let safe = 0;
+  let merge = 0;
+  let missing = 0;
+
+  for (const f of plan) {
+    if (f.dest === 'AGENTS.md' && manifest.agentsMdMode !== 'created') continue;
+    const tplRel = f.src || f.tpl;
+    const tplAbs = path.join(TEMPLATES, tplRel);
+    if (!exists(tplAbs)) {
+      warn(`模板缺失：${tplRel}`);
+      continue;
+    }
+    const currentTemplateHash = sha256(fs.readFileSync(tplAbs));
+    const installedTemplateHash = baseline[f.dest];
+    const abs = path.join(root, f.dest);
+
+    if (!installedTemplateHash) {
+      if (!exists(abs)) {
+        warn(`模板新增且工程缺文件 · ${f.dest}（adopt 可补建）`);
+        missing++;
+      } else if (verbose) {
+        info(`模板无历史基线 · ${f.dest}`);
+      }
+      continue;
+    }
+    if (installedTemplateHash === currentTemplateHash) {
+      if (verbose) info(`模板未变 · ${f.dest}`);
+      continue;
+    }
+
+    templateChanges++;
+    if (!exists(abs)) {
+      warn(`模板已更新且工程缺文件 · ${f.dest}（adopt 可补建）`);
+      missing++;
+      continue;
+    }
+    const trackedHash = manifest.files?.[f.dest];
+    const currentFileHash = sha256(fs.readFileSync(abs));
+    if (trackedHash && trackedHash === currentFileHash) {
+      warn(`模板已更新，工程文件未改 · ${f.dest}（可安全更新，--force 会先备份）`);
+      safe++;
+    } else {
+      warn(`模板已更新，工程已定制 · ${f.dest}（需人工合并）`);
+      merge++;
+    }
+  }
+
+  if (templateChanges || missing) info(`模板变化 ${templateChanges} · 可安全更新 ${safe} · 需人工合并 ${merge} · 缺失 ${missing}`);
+  else info('模板与接入时基线一致');
+  if (comparison === 0 && installedKit === KIT_VERSION && !templateChanges && !missing && !markerOutdated) {
+    ok(`已是最新 · skill ${SKILL_VERSION} · kit ${KIT_VERSION}`);
+  }
+}
+
 function uninstall(root, { dryRun }) {
   head(`uninstall · ${root}${dryRun ? ' （dry-run）' : ''}`);
   const m = loadManifest(root);
@@ -717,18 +889,20 @@ function inspect(root, cmd, recursive, verbose) {
     const detail = text => details.push(text);
     const output = { info: detail, ok: detail, warn: text => warnings.push(text), bad: text => errors.push(text) };
     if (cmd === 'verify' && (managed || !recursive)) verify(dir, data, verbose, output);
+    if (cmd === 'upgrade' && managed) upgradeCheck(dir, verbose, output);
+    if (cmd === 'upgrade' && !managed && !recursive) output.info('未接入，跳过（无 manifest / marker / 路由）');
     if (pin && pin !== repo.head) warnings.push(`子模块版本偏移 · 父仓记录 ${pin} · HEAD ${repo.head || '未知'}`);
     counts.错误 += errors.length;
     counts.警告 += warnings.length;
     if (warnings.some(text => text.includes('尚未填写'))) counts.内容待补充++;
-    const status = errors.length ? 'ERROR' : warnings.length ? 'WARN' : cmd === 'verify' && managed ? 'PASS' : category;
+    const status = errors.length ? 'ERROR' : warnings.length ? 'WARN' : (cmd === 'verify' || cmd === 'upgrade') && managed ? 'PASS' : category;
     if (recursive) info(`${rel} · ${status} · ${kind}`);
-    else head(`verify · ${dir}`);
+    else head(`${cmd === 'upgrade' ? 'upgrade --check' : 'verify'} · ${dir}`);
     if (repo.detail) info(`${repo.detail}${pin ? ` · 父仓记录 ${pin}` : ''}`);
     if (verbose || !recursive) details.forEach(info);
     errors.forEach(bad);
     warnings.forEach(warn);
-    if (!recursive) head(`${errors.length ? '失败' : '通过'}：${errors.length} 个错误，${warnings.length} 个警告`);
+    if (!recursive) head(`${errors.length ? '失败' : cmd === 'upgrade' ? '检查完成' : '通过'}：${errors.length} 个错误，${warnings.length} 个警告`);
     for (const pending of data.pending) {
       info(`子模块未初始化 · ${path.posix.join(rel, pending)}`);
       counts.未初始化++;
@@ -751,6 +925,7 @@ function main(argv) {
   const inspectFlags = ['--recursive', '--verbose'];
   const allowed = new Map([
     ['init', installFlags], ['adopt', installFlags], ['detect', inspectFlags], ['verify', inspectFlags],
+    ['upgrade', ['--check', ...inspectFlags]],
     ['extend', ['--title', '--body', '--slug', '--dry-run']], ['uninstall', ['--dry-run']],
   ]);
   const flags = new Map();
@@ -791,6 +966,12 @@ function main(argv) {
     case 'detect':
     case 'verify':
       return inspect(root, cmd, flags.has('--recursive'), flags.has('--verbose'));
+    case 'upgrade':
+      if (!flags.has('--check')) {
+        bad('upgrade 目前只支持 --check（只读检查，不写文件）');
+        return 2;
+      }
+      return inspect(root, 'upgrade', flags.has('--recursive'), flags.has('--verbose'));
     case 'init':
     case 'adopt':
       return install(root, opts);
@@ -799,7 +980,7 @@ function main(argv) {
     case 'uninstall':
       return uninstall(root, opts);
     default:
-      console.log(`agent-scaffold v${KIT_VERSION}
+      console.log(`agent-scaffold v${SKILL_VERSION}（生成体系 v${KIT_VERSION}）
 
 用法：
   node scaffold.mjs detect    <目录> [--recursive] [--verbose]
@@ -807,11 +988,13 @@ function main(argv) {
   node scaffold.mjs adopt     <目录> [--mode project|workspace] [--name 名称] [--claude-bridge] [--force] [--dry-run]
   node scaffold.mjs extend    <目录> --title "..." [--body "..."] [--slug x] [--dry-run]
   node scaffold.mjs verify    <目录> [--recursive] [--verbose]
+  node scaffold.mjs upgrade   <目录> --check [--recursive] [--verbose]
   node scaffold.mjs uninstall <目录> [--dry-run]
 
   init            新工程：全量生成
   adopt           旧工程：既有 AGENTS.md 只注入 marker 区块，其余零改动
   extend          新建规则分片，在 agent/index.md 登记、记录决策并同步 manifest；根路由保持原样
+  upgrade --check 只读对比 manifest 中的技能版本与模板基线，列出可更新项，不写文件
   --recursive     只读逐层检查工程、子模块和父级路由
   --verbose       展开检查详情和版本信息
   --mode          project（默认，单工程）| workspace（doc/ + projects/ 多工程工作区）
