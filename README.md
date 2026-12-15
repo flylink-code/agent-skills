@@ -7,16 +7,18 @@
 | [`code-map`](code-map/) | 给任意仓库建立确定性代码地图：符号索引 + AST 导入/`#include` 引用图 + 枢纽/PageRank 聚焦排序，配 `--find` / `--outline` / `--refs` / `--map [--focus]` / `--check` CLI；一个目录多个工程时每个工程各生成一份，根目录只留一张登记表（`codemap-workspace.mjs`） |
 | [`agent-scaffold`](agent-scaffold/) | 建立或维护 `AGENTS.md` 和 `agent/`，按任务查工程规则、阶段手册和交接记录。新工程用 `init`，旧工程盘点后用 `adopt`，迁移文档另行确认。支持 `detect --recursive`、`verify --recursive` 盘点嵌套工程、检查路由与子模块版本，支持 `extend`、`verify`、`uninstall`、多工程隔离和 `--claude-bridge` |
 | [`skill-author`](skill-author/) | 按本仓库约定生成与校验新技能目录：目录名对齐 frontmatter `name`、自包含检查、README 技能表登记、独立版本与 CHANGELOG 校验 |
+| [`hw-debug-host`](hw-debug-host/) | 设计与构建硬件拓扑嵌入式调试上位机：交互式 SVG 硬件框图主视图、开关硬互锁与状态机互斥建模、单文件离线原型校验（`scripts/check-prototype.mjs`），以及 `Python + 离线 Web UI + pywebview/WebView2` 工程落地规范 |
 
 ## 安装
 
-三个技能的装法不一样，别混：
+各技能的装法如下，别混：
 
 | 技能 | 怎么装 |
 | --- | --- |
 | `code-map` | **有安装脚本**（它会往项目 `doc/` 写生成器，需要精确投递），见下方命令 |
 | `agent-scaffold` | 使用 Node.js，Git 用于核对子模块和版本。可选的 [发布检查](agent-scaffold/references/release.md) 使用 Python 3.10+。复制或链接整个目录，执行 `node agent-scaffold/scripts/scaffold.mjs verify <目录> --recursive`，加 `--verbose` 展开详情 |
 | `skill-author` | 同上，整目录复制（纯 Node，无依赖） |
+| `hw-debug-host` | 整目录复制（纯 Node 校验脚本无外部依赖；工程落地时目标项目按需安装 Python 3.11+ 与 `pywebview`） |
 
 magpie 库里的更新：`magpie library skill update <技能名>`；手工维护的副本用 `node code-map/scripts/install.mjs --library` 对齐 `code-map`。
 
