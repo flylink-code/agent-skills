@@ -15,7 +15,7 @@
 | 技能 | 怎么装 |
 | --- | --- |
 | `code-map` | **有安装脚本**（它会往项目 `doc/` 写生成器，需要精确投递），见下方命令 |
-| `agent-scaffold` | 使用 Node.js，Git 用于核对子模块和版本。复制或链接整个目录，执行 `node agent-scaffold/scripts/scaffold.mjs verify <目录> --recursive`，加 `--verbose` 展开详情 |
+| `agent-scaffold` | 使用 Node.js，Git 用于核对子模块和版本。可选的 [发布检查](agent-scaffold/references/release.md) 使用 Python 3.10+。复制或链接整个目录，执行 `node agent-scaffold/scripts/scaffold.mjs verify <目录> --recursive`，加 `--verbose` 展开详情 |
 | `skill-author` | 同上，整目录复制（纯 Node，无依赖） |
 
 magpie 库里的更新：`magpie library skill update <技能名>`；手工维护的副本用 `node code-map/scripts/install.mjs --library` 对齐 `code-map`。

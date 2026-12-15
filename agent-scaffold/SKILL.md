@@ -2,10 +2,10 @@
 name: agent-scaffold
 description: >-
   Set up or maintain AGENTS.md and agent/ for projects and multi-project workspaces.
-  适用于新旧工程接入 Agent、整理规则与交接资料、配置多工程隔离，递归检查嵌套子模块、复核已有工程进度或扩展规则。
+  适用于新旧工程接入 Agent、整理规则与交接资料、配置多工程隔离，递归检查嵌套子模块、复核已有工程进度、检查发布归档或扩展规则。
   普通开发、排查或查阅现有规则不需要重新接入。
 metadata:
-  version: "0.3.0"
+  version: "0.4.0"
 ---
 
 # Agent 文件体系：全流程知识与接入
@@ -22,6 +22,8 @@ metadata:
 | 调整已有规则 | 定位原规则和引用它的手册，修改原条目，不新增重复约束；行为边界见 `agent/rules/00-global.md` |
 | 新增独立规则 | 直接看末尾的 `extend`，补全规则后 `verify` |
 | 升级已接入工程 | 先 `verify`，按「验收与回滚」比对模板，不用 `--force` 批量覆盖 |
+
+发布归档检查或接入工程验签时读 [发布检查](references/release.md)，按工程约定执行；普通 `verify` 不校验交付物。
 
 ## 只读盘点与知识复核
 

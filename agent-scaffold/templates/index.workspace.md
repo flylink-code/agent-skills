@@ -22,7 +22,7 @@
 
 | 触发条件 | 文件 |
 | --- | --- |
-| 评审、判断行动边界、核对证据或交付结果 | `agent/rules/00-global.md` |
+| 评审、判断行动边界、核对证据、打包发布或交付结果 | `agent/rules/00-global.md` |
 | 改代码 | `agent/rules/10-code.md` |
 | 写 UI 文案 / 注释 / TODO / 提交措辞 | `agent/rules/15-audience.md` |
 | 提交 | `agent/rules/20-git.md` |

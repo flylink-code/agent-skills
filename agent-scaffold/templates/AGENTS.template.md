@@ -18,3 +18,5 @@
 - 遇到似曾解决的问题 → `agent/context/archive/ARCHIVE_INDEX.md`，核对状态与失效条件。
 - 定位陌生代码 → 用工程现有导航或 `doc/CODE_MAP_INDEX.md`。
 - 选择阶段手册、查规则、硬件事实或历史决策 → `agent/index.md`，按触发条件选读。
+
+发布新版、安装包或升级包前读 `agent/rules/00-global.md` 的发布验收条款及目标工程构建规则。

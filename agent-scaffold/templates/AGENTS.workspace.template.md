@@ -34,3 +34,5 @@
 - 全流程手册在 `agent/playbooks/10~50-*.md`，规则触发条件表见 `agent/index.md`。工程内需要不同做法时，在该工程 `AGENTS.md` 写明例外与理由。
 - 联调时记录参与工程的版本组合、各自验证入口和联调结果；恢复旧结论前核对 `status` 与失效条件。
 - 根路由保持 ≤ 60 行；新增规则用 `agent-scaffold` 的 `extend`，新增能力用 `skill-author`。
+
+发布新版、安装包或升级包前读 `agent/rules/00-global.md` 的发布验收条款及目标工程构建规则。
