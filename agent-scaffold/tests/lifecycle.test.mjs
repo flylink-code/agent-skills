@@ -43,6 +43,11 @@ for (const mode of ['project', 'workspace']) {
       const index = fs.readFileSync(at('agent/index.md'), 'utf8');
       assert.ok(router.trimEnd().split(/\r?\n/).length <= 60);
       assert.ok(router.includes('`agent/rules/00-global.md`'));
+      const globalRule = fs.readFileSync(at('agent/rules/00-global.md'), 'utf8');
+      assert.match(globalRule, /最多 2 轮/);
+      assert.match(globalRule, /高危固件最多 3 轮/);
+      assert.match(globalRule, /未关闭编号/);
+      assert.match(globalRule, /停止自动修补/);
       const routes = [...index.matchAll(/`(agent\/rules\/[^`]+\.md)`/g)].map((match) => match[1]);
       const installed = fs.readdirSync(at('agent/rules')).map((file) => `agent/rules/${file}`);
       assert.deepEqual(routes.sort(), installed.sort());
@@ -373,7 +378,20 @@ test('extend --preset dual-review, duplicate/mixing guards, extend upgrade safet
   assert.ok(!fs.existsSync(rulePath));
   run('extend', ['--preset', 'dual-review']);
   assert.ok(fs.existsSync(rulePath));
-  assert.match(fs.readFileSync(rulePath, 'utf8'), /双模型独立盲审与跨仓基线锁定/);
+  const ruleText = fs.readFileSync(rulePath, 'utf8');
+  assert.match(ruleText, /双模型独立盲审与跨仓基线锁定/);
+  assert.match(ruleText, /最多 2 轮/);
+  assert.match(ruleText, /高危固件最多 3 轮/);
+  assert.match(ruleText, /首审/);
+  assert.match(ruleText, /复审/);
+  assert.match(ruleText, /直接引入的回归/);
+  assert.match(ruleText, /构造畸形输入.*P3/);
+  assert.match(ruleText, /P1 且数量持平或增加/);
+  assert.match(ruleText, /停止自动修补/);
+  const decText = fs.readFileSync(at('agent/context/decisions.md'), 'utf8');
+  assert.ok(decText.includes('80-dual-model-review.md'));
+  assert.ok(decText.includes('采用 dual-review 预设'));
+  assert.ok(!decText.includes('**约定预算**'));
   // Duplicate preset rejected cleanly
   run('extend', ['--preset', 'dual-review'], 1);
 
