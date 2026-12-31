@@ -328,6 +328,8 @@ test('invalid options fail before writing', t => {
   run('verify', ['--recurisve'], 2);
   run('upgrade', [], 2);
   run('upgrade', ['--dry-run'], 2);
+  run('upgrade', ['--check', '--apply'], 2);
+  run('upgrade', ['--check', '--dry-run'], 2);
   assert.deepEqual(fs.readdirSync(root), []);
 });
 
@@ -434,4 +436,75 @@ test('extend --preset dual-review, duplicate/mixing guards, extend upgrade safet
 
   run('uninstall');
   assert.ok(!fs.existsSync(rulePath));
+});
+
+test('upgrade --apply safely updates untouched templates, markers and preset rules while preserving customizations', (t) => {
+  const { root, run, at } = project(t);
+  fs.writeFileSync(at('AGENTS.md'), '# Existing App\n\nCustom header\n');
+  run('adopt');
+  run('extend', ['--preset', 'dual-review']);
+
+  // Simulate older skill version, outdated 00-global.md, customized 10-code.md, outdated marker, and outdated untouched dual-review preset
+  const globalPath = at('agent/rules/00-global.md');
+  const codePath = at('agent/rules/10-code.md');
+  const presetPath = at('agent/rules/80-dual-model-review.md');
+  fs.writeFileSync(globalPath, '# old global rule\n');
+  fs.appendFileSync(codePath, '\n# local custom rule\n');
+  const oldPreset = fs.readFileSync(presetPath, 'utf8').replace(/最多 2 轮/g, '无上限');
+  fs.writeFileSync(presetPath, oldPreset);
+  fs.writeFileSync(at('AGENTS.md'), fs.readFileSync(at('AGENTS.md'), 'utf8').replace('## Agent 主路由（agent-kit）', '## 旧版路由'));
+
+  const manifestPath = at('agent/.manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  const sha = (p) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+  manifest.skillVersion = '0.6.0';
+  manifest.files['agent/rules/00-global.md'] = sha(globalPath);
+  manifest.templateHashes['agent/rules/00-global.md'] = 'old-global-template';
+  manifest.templateHashes['agent/rules/10-code.md'] = 'old-code-template';
+  manifest.files['agent/rules/80-dual-model-review.md'] = sha(presetPath);
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+
+  // Check detects all 4 items
+  const checkOut = run('upgrade', ['--check']);
+  assert.match(checkOut, /AGENTS\.md marker 区块有更新/);
+  assert.match(checkOut, /模板已更新，工程文件未改 · agent\/rules\/00-global\.md（可安全更新/);
+  assert.match(checkOut, /模板已更新，工程已定制 · agent\/rules\/10-code\.md（需人工合并）/);
+  assert.match(checkOut, /预设规则已更新，工程文件未改 · agent\/rules\/80-dual-model-review\.md（可安全更新/);
+
+  // Dry-run does not modify disk
+  const snapBefore = snapshot(root);
+  const dryOut = run('upgrade', ['--apply', '--dry-run']);
+  assert.match(dryOut, /将安全替换 AGENTS\.md marker 区块/);
+  assert.match(dryOut, /将安全更新 · agent\/rules\/00-global\.md/);
+  assert.match(dryOut, /将安全更新预设规则 · agent\/rules\/80-dual-model-review\.md/);
+  assert.deepEqual(snapshot(root), snapBefore);
+
+  // Apply updates untouched files & marker, preserves custom 10-code.md and outside-marker AGENTS.md bytes
+  const applyOut = run('upgrade', ['--apply']);
+  assert.match(applyOut, /已安全替换 AGENTS\.md marker 区块/);
+  assert.match(applyOut, /已安全更新 · agent\/rules\/00-global\.md/);
+  assert.match(applyOut, /已安全更新预设规则 · agent\/rules\/80-dual-model-review\.md/);
+  assert.match(applyOut, /模板已更新，工程已定制 · agent\/rules\/10-code\.md（需人工合并）/);
+
+  assert.match(fs.readFileSync(at('AGENTS.md'), 'utf8'), /^# Existing App\n\nCustom header\n/);
+  assert.match(fs.readFileSync(at('AGENTS.md'), 'utf8'), /## Agent 主路由（agent-kit）/);
+  assert.match(fs.readFileSync(globalPath, 'utf8'), /最多 2 轮/);
+  assert.match(fs.readFileSync(presetPath, 'utf8'), /最多 2 轮/);
+  assert.match(fs.readFileSync(codePath, 'utf8'), /# local custom rule/);
+
+  // Re-running check only shows remaining customized file; skillVersion stays 0.6.0 until manual merge completes
+  const afterCheck = run('upgrade', ['--check']);
+  assert.doesNotMatch(afterCheck, /00-global\.md/);
+  assert.doesNotMatch(afterCheck, /80-dual-model-review\.md/);
+  assert.doesNotMatch(afterCheck, /marker 区块有更新/);
+  assert.match(afterCheck, /10-code\.md（需人工合并）/);
+  assert.equal(JSON.parse(fs.readFileSync(manifestPath, 'utf8')).skillVersion, '0.6.0');
+
+  // Once the customized file's baseline is synced, upgrade --apply advances skillVersion and reaches up-to-date state
+  const m2 = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  m2.templateHashes['agent/rules/10-code.md'] = hash(path.join(templates, 'rules/10-code.md'));
+  fs.writeFileSync(manifestPath, JSON.stringify(m2, null, 2) + '\n');
+  run('upgrade', ['--apply']);
+  assert.equal(JSON.parse(fs.readFileSync(manifestPath, 'utf8')).skillVersion, '0.8.0');
+  assert.match(run('upgrade', ['--check']), /已是最新 · skill 0\.8\.0/);
 });

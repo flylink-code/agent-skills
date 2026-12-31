@@ -6,7 +6,7 @@ description: >-
   复核工程进度、检查技能与模板版本、扩展规则或检查发布归档。
   普通开发和排查沿用已有入口。
 metadata:
-  version: "0.7.0"
+  version: "0.8.0"
 ---
 
 # 工程 Agent 入口与交接
@@ -18,7 +18,7 @@ metadata:
 | 请求 | 操作 |
 | --- | --- |
 | 盘点、评审、只要方案 | `detect`，旧工程按需 `migrate audit`，已接入工程用 `verify` |
-| 检查版本和模板差异 | `upgrade --check`，结合 `verify` 核对实际内容 |
+| 检查或升级已接入工程 | 先 `upgrade --check`，再 `upgrade --apply [--dry-run]` 安全同步未定制模板，手工定制项按提示合并 |
 | 新建或接入工程 | 预览后执行 `init` 或 `adopt` |
 | 修改已有规则 | 定位原条目和引用它的手册，合并重写而非重复追加 |
 | 增加独立规则 | `extend`，补全规则后 `verify` |
@@ -82,9 +82,15 @@ node <skill>/scripts/scaffold.mjs adopt <目录> --dry-run
 
 ## 升级与迁移
 
-`upgrade --check` 只读比较 manifest 的 `skillVersion`、`kitVersion`、模板基线与当前技能，区分可安全更新、需人工合并、缺文件和过期 marker（旧 manifest 缺模板基线时人工比对）。
+```powershell
+node <skill>/scripts/scaffold.mjs upgrade <目录> --check --recursive
+node <skill>/scripts/scaffold.mjs upgrade <目录> --apply --dry-run --recursive
+node <skill>/scripts/scaffold.mjs upgrade <目录> --apply --recursive
+```
 
-更新时在临时空目录用相同模式生成新版，逐项合并所需变化，保留工程命令、定制规则、事实与进度；扩展规则另行比对，已有同名预设直接合并原文件，不用 `--force` 批量覆盖。
+`upgrade --check` 只读比较 manifest 的 `skillVersion`、`kitVersion`、模板基线与预设规则（如 `dual-review`），区分可安全更新、需人工合并、缺文件和过期 marker。
+
+`upgrade --apply` 自动更新未手工定制的内置模板、marker 区块（区块外不改）与未定制预设规则并同步 manifest；**已定制文件一律保留并提示人工合并**（缺模板基线的旧 manifest 亦跳过不覆写），避免用 `--force` 批量覆盖。完成人工合并后跑 `verify` 验收。
 
 仅在明确整理旧文档时执行迁移：
 
