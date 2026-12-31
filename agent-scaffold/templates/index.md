@@ -51,4 +51,5 @@
 | 新增/修改规则、加功能进体系 | `agent-scaffold` 的 `extend` | 人 + Agent |
 | 新增可复用技能 | `skill-author` skill | Agent |
 | 代码地图 | `code-map` skill | 生成器（不手改） |
+| 领域开发与审核规范 | 按技术栈选用 `embedded-mcu-rules` / `embedded-linux-rules` / `general-app-rules` / `coding-standard` | 外部技能 |
 | 本体系清单 | `agent/.manifest.json` | `agent-scaffold` |

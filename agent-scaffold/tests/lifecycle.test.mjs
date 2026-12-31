@@ -362,3 +362,58 @@ test('nested gitlinks, shared remotes, uninitialized modules and read-only statu
   assert.ok(out.includes(`projects/product/modules/common · ${first}`));
   assert.deepEqual(snapshot(), before);
 });
+
+test('extend --preset dual-review, duplicate/mixing guards, extend upgrade safety, and domain skill binding', t => {
+  const { run, at } = project(t);
+  run('init');
+  run('extend', ['--preset', 'unknown-preset'], 2);
+  run('extend', ['--preset', 'dual-review', '--body', 'custom'], 2);
+  run('extend', ['--preset', 'dual-review', '--dry-run']);
+  const rulePath = at('agent/rules/80-dual-model-review.md');
+  assert.ok(!fs.existsSync(rulePath));
+  run('extend', ['--preset', 'dual-review']);
+  assert.ok(fs.existsSync(rulePath));
+  assert.match(fs.readFileSync(rulePath, 'utf8'), /双模型独立盲审与跨仓基线锁定/);
+  // Duplicate preset rejected cleanly
+  run('extend', ['--preset', 'dual-review'], 1);
+
+  // Simulated index template update after extend must report manual merge (not safe overwrite)
+  const manifestPath = at('agent/.manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  manifest.templateHashes['agent/index.md'] = 'old-index-template-hash';
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+  const upOut = run('upgrade', ['--check']);
+  assert.match(upOut, /含 extend 扩展记录.*agent\/index\.md（需人工合并）/);
+
+  // Blockquotes, Example:, bulleted Example:, prose, HTML comments, excluded/status table rows, historical key, and hyphen-suffixed names must NOT trigger false binding
+  fs.appendFileSync(
+    at('AGENTS.md'),
+    '\n> Example: general-app-rules-legacy\n- Example: general-app-rules\n历史记录中曾提到 general-app-rules。\n历史适用规范：general-app-rules\n| 排除 | general-app-rules |\n| 适用规范 | general-app-rules | 排除 |\n| 适用规范 | embedded-linux-rules | 历史 |\n<!-- general-app-rules -->\n不适用 embedded-linux-rules\n',
+  );
+  const unboundOut = run('verify', ['--verbose']);
+  assert.match(unboundOut, /未显式绑定领域规范 Skill/);
+
+  // Mixed include + multi-item exclude AND optional missing trailing pipe on table row
+  fs.appendFileSync(
+    at('AGENTS.md'),
+    '\n适用规范：embedded-mcu-rules，排除 general-app-rules, embedded-linux-rules\n| 适用规范 | coding-standard\n',
+  );
+  const boundOut = run('verify');
+  assert.match(boundOut, /已绑定规范 Skill · embedded-mcu-rules, coding-standard\r?\n/);
+
+  // Replacing extended rule table row with HTML comment, bare 示例/Example row, excluded row, or unrelated 3-col path must STILL trigger missing-index warning
+  const idxPath = at('agent/index.md');
+  const origIdx = fs.readFileSync(idxPath, 'utf8');
+  fs.writeFileSync(
+    idxPath,
+    origIdx.replace(
+      /.*80-dual-model-review\.md.*\r?\n/,
+      '<!-- `agent/rules/80-dual-model-review.md` -->\n| 示例 | `agent/rules/80-dual-model-review.md` |\n| Example | `agent/rules/80-dual-model-review.md` |\n| 排除 | `agent/rules/80-dual-model-review.md` |\n| 当前 | other | `agent/rules/80-dual-model-review.md` |\n',
+    ),
+  );
+  assert.match(run('verify'), /扩展规则未在 agent\/index\.md 登记：agent\/rules\/80-dual-model-review\.md/);
+  fs.writeFileSync(idxPath, origIdx);
+
+  run('uninstall');
+  assert.ok(!fs.existsSync(rulePath));
+});

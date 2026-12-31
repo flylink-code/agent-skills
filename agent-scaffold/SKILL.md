@@ -5,7 +5,7 @@ description: >-
   适用于新旧工程接入 Agent、整理规则与交接资料、配置多工程隔离，递归检查嵌套子模块、复核已有工程进度、检查已接入工程是否落后于本地技能版本、检查发布归档或扩展规则。
   普通开发、排查或查阅现有规则不需要重新接入。
 metadata:
-  version: "0.5.0"
+  version: "0.6.0"
 ---
 
 # Agent 文件体系：全流程知识与接入
@@ -139,12 +139,9 @@ node <skill>/scripts/scaffold.mjs adopt <目录> [--claude-bridge]
 
 ### Step 5 · 填写工程入口和事实卡
 
-生成后由 Agent 根据工程证据填写 `AGENTS.md` 的工作目录、环境、构建或启动方式、最小验证命令、通过判据与独有边界。工作区填写 `agent/index.md` 中各直接下级的目录、职责和有效入口。`adopt` 遇到已有自定义文件时列明缺口，按授权定点补充，保留原约定；可在新增软件卡链接原说明。
+生成后由 Agent 根据工程证据填写 `AGENTS.md` 的工作目录、构建或启动方式、最小验证命令、独有边界及适用领域规范 Skill（如 `embedded-mcu-rules` / `embedded-linux-rules` / `general-app-rules` / `coding-standard`）。工作区填写 `agent/index.md` 工程清单与跨仓接口契约矩阵。`adopt` 遇到已有自定义文件时列明缺口，按授权定点补充。
 
-需求卡写来源和确认范围，软件卡写技术栈、依赖及构建测试入口，硬件卡写型号、接口及验证环境。缺少资料时记录待确认事项和所缺证据。确实不适用时在「事实源」段单独写 `不适用。具体原因`。重要取舍及理由按需写入 `decisions.md`。
-
-
-需求、硬件、软件三张卡按以下四段填写，示例见 `agent/rules/30-docs.md`（`verify` 会查「事实源」段里有没有可点路径）：
+需求卡写来源和范围，软件卡写技术栈、外部非 Git SDK/工具链环境变量契约（缺外仓报 `BLOCKED`）及构建测试入口，硬件卡写型号、接口及验证环境。验证区分单仓源码、跨仓合成态（展开 DTS/合并 unit/最终产物）与待上板三层，审核状态（`PASS/FAIL/REVIEW/N/A/UNVERIFIED/BLOCKED`）与 `P0–P3` 解耦。不适用时在「事实源」段写 `不适用。具体原因`。
 
 | 段 | 写什么 |
 | --- | --- |
@@ -172,11 +169,12 @@ node <skill>/scripts/scaffold.mjs uninstall <目录> --dry-run
 
 ## 把用户的新想法固化进体系
 
-先区分本次偏好与长期约束。只有明确要长期复用、且没有对应条目的工程规则才用 `extend`：
+先区分本次偏好与长期约束。长期复用且无对应条目的规则用 `extend`；需接入「主责开发 + 异构模型只读独立盲审 + 首尾 `HEAD` 锁定」时可直接用 `--preset dual-review`：
 
 ```powershell
 node <skill>/scripts/scaffold.mjs extend <目录> --title "日志必须带时间戳与设备序列号" `
   --body "现场日志缺时间戳，无法和 DUT 断电时刻对齐。" --slug log-timestamp
+node <skill>/scripts/scaffold.mjs extend <目录> --preset dual-review
 ```
 
 `extend` 会：按现有编号 +10 建 `agent/rules/NN-slug.md` → 往 `agent/index.md` 规则表加一行 →

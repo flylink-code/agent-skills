@@ -1,5 +1,9 @@
 # 更新记录
 
+## [0.6.0] - 2026-12-31
+
+- 新增领域规范 Skill 绑定槽位与 verify 绑定提示；extend 新增 --preset dual-review 双模型盲审预设；模板补齐跨仓接口契约矩阵、外部非 Git SDK 环境变量契约、三层验证口径（单仓/合成态/待上板）与状态/严重度解耦。
+
 ## [0.5.0] - 未发布
 
 - manifest 新增 skillVersion 与 templateHashes；新增只读 upgrade --check（支持 --recursive）：对比技能版本、marker 与模板基线，区分可安全更新、需人工合并、缺文件；兼容仅有 kitVersion 的旧 manifest。

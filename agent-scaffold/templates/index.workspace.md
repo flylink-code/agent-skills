@@ -48,3 +48,4 @@
 | --- | --- |
 | 需求 / 客户资料 | `doc/` |
 | 跨工程规范 | `doc/` 或 `agent/rules/` |
+| 跨仓接口契约矩阵 | `agent/context/decisions.md` 或 `doc/`（生产者仓 → 消费者仓 → 离线合成态校验入口） |

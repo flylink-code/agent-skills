@@ -5,7 +5,7 @@
  *   node scaffold.mjs detect    <目录> [--recursive] [--verbose]
  *   node scaffold.mjs init      <目录> [--mode project|workspace] [--name 名称] [--claude-bridge] [--force] [--dry-run]
  *   node scaffold.mjs adopt     <目录> [--mode project|workspace] [--name 名称] [--claude-bridge] [--force] [--dry-run]
- *   node scaffold.mjs extend    <目录> --title "..." [--body "..."] [--slug x] [--dry-run]
+ *   node scaffold.mjs extend    <目录> (--title "..." [--body "..."] [--slug x] | --preset dual-review) [--dry-run]
  *   node scaffold.mjs verify    <目录> [--recursive] [--verbose]
  *   node scaffold.mjs upgrade   <目录> --check [--recursive] [--verbose]
  *   node scaffold.mjs uninstall <目录> [--dry-run]
@@ -58,6 +58,32 @@ const MODES = {
 };
 
 const BUDGET = { 'agent/index.md': 120, AGENTS_MD: 60, DEFAULT: 200 };
+const DOMAIN_SKILL_RE = /(?<![A-Za-z0-9_-])(?:embedded-mcu-rules|embedded-linux-rules|general-app-rules|coding-standard|hw-debug-host|android-system-rules|harmony-system-rules|kylin-system-rules)(?![A-Za-z0-9_-])/g;
+const DEFAULT_INDEX_SKILL_CELL = '按技术栈选用 `embedded-mcu-rules` / `embedded-linux-rules` / `general-app-rules` / `coding-standard`';
+const BUILTIN_RULE_FILES = new Set(RULES.map((n) => `agent/rules/${n}.md`));
+
+const EXTEND_PRESETS = {
+  'dual-review': {
+    title: '双模型独立盲审与跨仓基线锁定',
+    slug: 'dual-model-review',
+    body: [
+      '1. **职责分离**：高风险需求、底层驱动/启动链、跨仓契约或重大重构由主责会话实施，完成后委派异构模型执行只读独立盲审。',
+      '2. **去诱导输入**：盲审输入仅提供客观范围、改动清单、文件:行号、实测命令输出与未覆盖边界，严禁夹带“请放行/已确认没问题”等诱导措辞。',
+      '3. **双向基线锁定**：审核开始与结束须双向记录全部相关仓库 `HEAD` SHA、分支与脏文件状态；窗口内如发生外部提交须显式复核有效基线。',
+      '4. **跨机同步纪律**：多机并行开发仅通过 Git 推送/拉取同步源码真相，严禁手工拷贝散落文件绕过版本控制。',
+      '5. **裁决解耦**：盲审状态（`PASS / FAIL / REVIEW / N/A / UNVERIFIED / BLOCKED`）与严重度（`P0–P3`）解耦；缺失实板验证一律标「待上板」。',
+    ].join('\n'),
+    why: [
+      '- 单一模型容易在跨仓衔接、边界条件与误报豁免上产生盲区；异构只读盲审可在上板前拦截 P0/P1 阻断项。',
+      '- 双向锁定各仓 `HEAD` 可防止双机并行提交导致审核结论与工作树漂移。',
+    ].join('\n'),
+    antipatterns: [
+      '- ❌ 让同一会话自审高风险改动并直接宣称闭环。',
+      '- ❌ 盲审只传摘要不给文件:行号与基线 `HEAD`，或诱导审核者忽略未测项。',
+    ].join('\n'),
+    scope: '- 适用于多仓嵌入式/软硬件协同工程的关键里程碑、固件发布前门禁与核心规范建设；日常单行小修可按需豁免。',
+  },
+};
 
 // ---------------------------------------------------------------- helpers
 const ok = (m) => console.log(`  ✔ ${m}`);
@@ -435,10 +461,25 @@ function install(root, { mode, name, claudeBridge, force, dryRun }) {
   return 0;
 }
 
-function extend(root, { title, body, slug, dryRun }) {
+function extend(root, { title, body, slug, preset, dryRun }) {
   head(`extend · ${root}${dryRun ? ' （dry-run）' : ''}`);
+  let spec = null;
+  if (preset) {
+    if (title || body || slug) {
+      bad('--preset 不能与 --title / --body / --slug 混用');
+      return 2;
+    }
+    spec = EXTEND_PRESETS[preset];
+    if (!spec) {
+      bad(`未知预设：${preset}（可用：${Object.keys(EXTEND_PRESETS).join(', ')}）`);
+      return 2;
+    }
+    title = spec.title;
+    body = spec.body;
+    slug = spec.slug;
+  }
   if (!title) {
-    bad('缺少 --title（要加的规则/功能一句话）');
+    bad('缺少 --title（或 --preset dual-review）');
     return 2;
   }
   const rulesDir = path.join(root, 'agent', 'rules');
@@ -448,6 +489,13 @@ function extend(root, { title, body, slug, dryRun }) {
   }
 
   const existing = fs.readdirSync(rulesDir).filter((f) => /^\d{2,}-.+\.md$/.test(f));
+  if (preset) {
+    const dup = existing.find((f) => f.endsWith(`-${spec.slug}.md`));
+    if (dup) {
+      bad(`预设 ${preset} 已存在：agent/rules/${dup}，无需重复应用`);
+      return 1;
+    }
+  }
   const nums = existing.map((f) => parseInt(f, 10));
   const next = String((nums.length ? Math.max(...nums) : 0) + 10).padStart(2, '0');
   const autoSlug = (slug || title)
@@ -466,7 +514,7 @@ function extend(root, { title, body, slug, dryRun }) {
 status: active
 updated: ${today()}
 title: ${title}
-source: 用户需求（extend）
+source: ${preset ? `agent-scaffold preset (${preset})` : '用户需求（extend）'}
 ---
 
 # ${title}
@@ -477,15 +525,15 @@ ${body || '（待补充：具体约束、判定标准）'}
 
 ## 为什么
 
-- （要解决的问题 / 不加会出什么事）
+${spec?.why || '- （要解决的问题 / 不加会出什么事）'}
 
 ## 反模式
 
-- ❌ 
+${spec?.antipatterns || '- ❌ '}
 
 ## 适用范围
 
-- 哪些工程 / 阶段适用；不适用时写明例外。
+${spec?.scope || '- 哪些工程 / 阶段适用；不适用时写明例外。'}
 `;
   if (exists(abs)) {
     bad(`目标已存在：${rel}`);
@@ -610,8 +658,65 @@ function verify(root, data, verbose, output) {
     }
   }
 
-  // 检查所有扩展规则与手册（含 extend 新增）是否超预算
+  // 检查所有扩展规则与手册（含 extend 新增）是否超预算，并核对扩展规则在索引有效表格行中仍有入口
   const checkedDest = new Set(plan.map((f) => f.dest));
+  const indexText = readIf(path.join(root, 'agent/index.md'));
+  const stripMdNoise = (text) => {
+    let fence = '';
+    const withoutHtml = (text || '').replace(/<!--[\s\S]*?-->/g, '');
+    return withoutHtml
+      .split(/\r?\n/)
+      .filter((raw) => {
+        const fm = raw.match(/^\s*(`{3,}|~{3,})/)?.[1];
+        if (fm) {
+          if (!fence) fence = fm;
+          else if (fm.startsWith(fence)) fence = '';
+          return false;
+        }
+        return !fence && !/^\s*>/.test(raw);
+      })
+      .join('\n');
+  };
+  const parseMdTableRow = (trimmed) => {
+    let body = trimmed.slice(1);
+    if (body.endsWith('|')) body = body.slice(0, -1);
+    return body.split('|').map((c) => c.trim());
+  };
+  const isMdSepRow = (cells) => cells.length >= 2 && cells.every((c) => /^[-:\s]+$/.test(c));
+  const EXCLUDE_CLAUSE_RE = /(?:不适用|不用|禁用|排除|已废弃|已移除|历史|exclude|not\s+applicable|deprecated)/i;
+  const EXAMPLE_ROW_RE = /^(?:示例|例如|样例|Example)(?:\s*[：:\s]|$)/i;
+  const RULE_PATH_HEADER_RE = /(?:文件|路径|入口|规则|先读|file|path|rule)/i;
+  const NON_PATH_HEADER_RE = /(?:触发|条件|说明|备注|排除|忽略|示例|归属|状态|note|example|status)/i;
+
+  const cleanIndexText = stripMdNoise(indexText);
+  // 仅从 agent/index.md 有效 Markdown 表格的规则/文件列提取已登记扩展规则，忽略排除/示例行与无关列
+  const activeRuleRefs = new Set();
+  const cleanIndexLines = cleanIndexText.split(/\r?\n/);
+  let tableAllowedCols = null; // null = not in a headed table
+  for (let idx = 0; idx < cleanIndexLines.length; idx++) {
+    const trimmed = cleanIndexLines[idx].trim();
+    if (!trimmed.startsWith('|')) {
+      tableAllowedCols = null;
+      continue;
+    }
+    const cells = parseMdTableRow(trimmed);
+    if (cells.length < 2 || isMdSepRow(cells)) continue;
+    const nextTrimmed = (cleanIndexLines[idx + 1] || '').trim();
+    if (nextTrimmed.startsWith('|') && isMdSepRow(parseMdTableRow(nextTrimmed))) {
+      tableAllowedCols = cells
+        .map((h, ci) => (RULE_PATH_HEADER_RE.test(h) && !NON_PATH_HEADER_RE.test(h) ? ci : -1))
+        .filter((ci) => ci >= 0);
+      continue;
+    }
+    if (EXAMPLE_ROW_RE.test(cells[0]) || cells.some((c) => EXCLUDE_CLAUSE_RE.test(c))) continue;
+    const colsToScan = tableAllowedCols !== null ? tableAllowedCols : (cells.length === 2 ? [1] : []);
+    for (const ci of colsToScan) {
+      if (ci < 0 || ci >= cells.length) continue;
+      for (const m of cells[ci].matchAll(/`(agent\/rules\/[^`]+\.md)`/g)) {
+        activeRuleRefs.add(m[1].trim());
+      }
+    }
+  }
   for (const sub of ['agent/rules', 'agent/playbooks']) {
     const dir = path.join(root, sub);
     if (!exists(dir)) continue;
@@ -623,11 +728,13 @@ function verify(root, data, verbose, output) {
       if (n > BUDGET.DEFAULT) {
         bad(`${rel} ${n} 行 > ${BUDGET.DEFAULT} 行预算`);
       }
+      if (sub === 'agent/rules' && indexText && !activeRuleRefs.has(rel)) {
+        warn(`扩展规则未在 agent/index.md 登记：${rel}`);
+      }
     }
   }
 
   // 校验 agent/index.md 中指向 agent/ 内的路径是否存在（防路由断链）
-  const indexText = readIf(path.join(root, 'agent/index.md'));
   if (indexText) {
     const seenRefs = new Set();
     for (const match of indexText.matchAll(/`(agent\/[^`]+)`/g)) {
@@ -679,6 +786,60 @@ function verify(root, data, verbose, output) {
 
   checkRoutes(root, data, warn, bad);
   const requiredMap = contentChecks(root, warn, info, verbose);
+  const BINDING_KEY_RE = /^(?:适用领域规范(?:\s*Skill)?|适用规范(?:\s*Skill)?|领域开发与审核规范|领域规范(?:\s*Skill)?|绑定规范(?:\s*Skill)?|规范\s*Skill)$/i;
+  const POSITIVE_CLAUSE_RE = /^\s*(?:(?:适用|启用|保留|使用|仅用|包含|绑定)|(?:include|enable|use)\b)/i;
+  const normalizeKey = (k) => k.replace(/[*`]/g, '').trim();
+  const extractBoundSkills = (text) => {
+    const found = new Set();
+    const cleaned = stripMdNoise(text);
+    const collectValue = (val) => {
+      if (!val || val.includes(DEFAULT_INDEX_SKILL_CELL)) return;
+      const stripped = val.replace(/（按需填写[^）]*）/g, '');
+      for (const sentence of stripped.split(/[；;。]/)) {
+        let inExclude = false;
+        for (const clause of sentence.split(/[，,]/)) {
+          if (EXCLUDE_CLAUSE_RE.test(clause)) {
+            inExclude = true;
+            continue;
+          }
+          if (POSITIVE_CLAUSE_RE.test(clause)) {
+            inExclude = false;
+          }
+          if (inExclude || EXAMPLE_ROW_RE.test(clause.trim())) continue;
+          for (const m of clause.matchAll(DOMAIN_SKILL_RE)) found.add(m[0]);
+        }
+      }
+    };
+    for (const rawLine of cleaned.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      if (line.startsWith('|')) {
+        const cells = parseMdTableRow(line);
+        if (cells.length < 2 || isMdSepRow(cells)) continue;
+        const key = normalizeKey(cells[0]);
+        const otherCells = cells.slice(2);
+        if (
+          BINDING_KEY_RE.test(key) &&
+          !EXCLUDE_CLAUSE_RE.test(key) &&
+          !otherCells.some((c) => EXCLUDE_CLAUSE_RE.test(c) || EXAMPLE_ROW_RE.test(c))
+        ) {
+          collectValue(cells[1]);
+        }
+        continue;
+      }
+      const kv = line.match(/^(?:[-*]\s+)?(?:\*\*)?([^：:*]+?)(?:\*\*)?\s*[：:]\s*(.+)$/);
+      if (kv) {
+        const key = normalizeKey(kv[1]);
+        if (BINDING_KEY_RE.test(key) && !EXCLUDE_CLAUSE_RE.test(key)) {
+          collectValue(kv[2]);
+        }
+      }
+    }
+    return [...found];
+  };
+  const boundSkills = [...new Set([...extractBoundSkills(agents), ...extractBoundSkills(indexText)])];
+  if (boundSkills.length) info(`已绑定规范 Skill · ${boundSkills.join(', ')}`);
+  else if (mode === 'project' && verbose) info('未显式绑定领域规范 Skill（可按需在 AGENTS.md 登记）');
   if (exists(path.join(root, 'doc/CODE_MAP_INDEX.md'))) ok('代码地图已就位');
   else if (requiredMap) warn('明确引用的代码地图缺失：doc/CODE_MAP_INDEX.md');
   else if (classify(root, detectMode(root)).includes('project')) info('可选代码地图未生成');
@@ -783,11 +944,15 @@ function upgradeCheck(root, verbose, output) {
     }
     const trackedHash = manifest.files?.[f.dest];
     const currentFileHash = sha256(fs.readFileSync(abs));
-    if (trackedHash && trackedHash === currentFileHash) {
+    const hasExtendedRules = Object.keys(manifest.files || {}).some(
+      (rel) => rel.startsWith('agent/rules/') && !BUILTIN_RULE_FILES.has(rel)
+    );
+    const touchedByExtend = hasExtendedRules && (f.dest === 'agent/index.md' || f.dest === 'agent/context/decisions.md');
+    if (trackedHash && trackedHash === currentFileHash && !touchedByExtend) {
       warn(`模板已更新，工程文件未改 · ${f.dest}（可安全更新，--force 会先备份）`);
       safe++;
     } else {
-      warn(`模板已更新，工程已定制 · ${f.dest}（需人工合并）`);
+      warn(`模板已更新，工程已定制${touchedByExtend ? '（含 extend 扩展记录）' : ''} · ${f.dest}（需人工合并）`);
       merge++;
     }
   }
@@ -926,7 +1091,7 @@ function main(argv) {
   const allowed = new Map([
     ['init', installFlags], ['adopt', installFlags], ['detect', inspectFlags], ['verify', inspectFlags],
     ['upgrade', ['--check', ...inspectFlags]],
-    ['extend', ['--title', '--body', '--slug', '--dry-run']], ['uninstall', ['--dry-run']],
+    ['extend', ['--title', '--body', '--slug', '--preset', '--dry-run']], ['uninstall', ['--dry-run']],
   ]);
   const flags = new Map();
   const val = name => flags.get(name);
@@ -941,9 +1106,9 @@ function main(argv) {
       bad(`${cmd} 不支持或重复的参数：${arg}`);
       return 2;
     }
-    if (['--name', '--title', '--body', '--slug', '--mode'].includes(arg)) {
+    if (['--name', '--title', '--body', '--slug', '--mode', '--preset'].includes(arg)) {
       const value = argv[++i];
-      if (!value?.trim() || value.startsWith('--') || (arg === '--mode' && !Object.hasOwn(MODES, value))) {
+      if (!value?.trim() || value.startsWith('--') || (arg === '--mode' && !Object.hasOwn(MODES, value)) || (arg === '--preset' && !Object.hasOwn(EXTEND_PRESETS, value))) {
         bad(`${arg} 缺少有效参数值`);
         return 2;
       }
@@ -956,6 +1121,7 @@ function main(argv) {
     title: val('--title'),
     body: val('--body'),
     slug: val('--slug'),
+    preset: val('--preset'),
     mode: val('--mode') || detectMode(root),
     claudeBridge: flags.has('--claude-bridge'),
     force: flags.has('--force'),
@@ -986,7 +1152,7 @@ function main(argv) {
   node scaffold.mjs detect    <目录> [--recursive] [--verbose]
   node scaffold.mjs init      <目录> [--mode project|workspace] [--name 名称] [--claude-bridge] [--force] [--dry-run]
   node scaffold.mjs adopt     <目录> [--mode project|workspace] [--name 名称] [--claude-bridge] [--force] [--dry-run]
-  node scaffold.mjs extend    <目录> --title "..." [--body "..."] [--slug x] [--dry-run]
+  node scaffold.mjs extend    <目录> (--title "..." [--body "..."] [--slug x] | --preset dual-review) [--dry-run]
   node scaffold.mjs verify    <目录> [--recursive] [--verbose]
   node scaffold.mjs upgrade   <目录> --check [--recursive] [--verbose]
   node scaffold.mjs uninstall <目录> [--dry-run]
